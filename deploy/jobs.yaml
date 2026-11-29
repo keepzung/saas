@@ -99,6 +99,10 @@ jobs:
       desc: "每日单日落库自检(默认查昨日;cookie活则自动触发同步自愈,死则报告需登录)",
       line: "/bin/bash /opt/saas/deploy/check-day-landing.sh >> /opt/saas/logs/check-day-landing.log 2>&1" }
 
+  - { id: certbot-renew,      user: root,  schedule: ["15 3 * * *"], category: ops,
+      desc: "HTTPS 证书自动续期(certbot;宝塔 08:06 任务不管理本域名的 certbot 证书,此任务为唯一续期来源;11-29 证书过期事故根因)",
+      line: "/usr/bin/certbot renew --quiet >> /var/log/certbot-renew.log 2>&1" }
+
 # ── soft 类(非 crontab,登记备查,verify 不校验) ────────────────────
 soft:
   - { id: backend-safesync, where: "saas-api 进程内部定时器", schedule: "每 60 分钟(SPARK_SYNC_INTERVAL_MINUTES)",
