@@ -29,6 +29,9 @@ const DRY_RUN = process.argv.includes('--dry-run');
 const BRAND_ID = 12;
 const BRAND_NAME = '乐允（1510）';
 const BRAND_SHORT = '乐允';
+// 产品树品牌根：资料库「+ 产品线」以品牌根为父节点；无根时产品线会挂到顶层产品下，
+// 被后端「产品树最多三级」拒绝（2026-11-30 客户实测新增产品线失败根因）
+const PRODUCT_ROOT_NAME = '特斯拉';
 
 // 素材类型标签 ×4（与东风/大众/日产同款基线）
 const TYPE_TAGS = ['整车外观', '前排内饰', '用车场景', '默认占位引导'];
@@ -258,6 +261,33 @@ async function main() {
     prodNew += 1;
   }
   console.log(`产品树: 新建 ${prodNew} 个车系，已存在跳过 ${prodSkip} 个（共 ${PRODUCTS.length}）`);
+
+  // ── 5.5 品牌根节点 + 顶层散节点挂靠 ──────────────────────────────
+  let root = await prisma.product.findFirst({ where: { brandId: BRAND_ID, configType: 'brand' } });
+  if (!root) {
+    if (!DRY_RUN) {
+      root = await prisma.product.create({
+        data: {
+          brandId: BRAND_ID, name: PRODUCT_ROOT_NAME, displayName: PRODUCT_ROOT_NAME,
+          configType: 'brand', sort: 1,
+          description: '品牌根节点（产品线/产品的上级挂靠节点）',
+        },
+      });
+    }
+    console.log(`产品树: 品牌根创建「${PRODUCT_ROOT_NAME}」`);
+  } else {
+    console.log(`产品树: 品牌根已存在「${root.name}」`);
+  }
+  const orphans = await prisma.product.findMany({
+    where: { brandId: BRAND_ID, parentId: null, configType: { not: 'brand' } },
+    select: { id: true, name: true },
+  });
+  let adopted = 0;
+  for (const o of orphans) {
+    if (!DRY_RUN) await prisma.product.update({ where: { id: o.id }, data: { parentId: root.id } });
+    adopted += 1;
+  }
+  console.log(`产品树: 顶层散节点挂靠品牌根 ${adopted} 个`);
 
   // ── 6. 创作策略 ×7（按 name 幂等）───────────────────────────────
   let stNew = 0, stSkip = 0;
