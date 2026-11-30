@@ -317,7 +317,9 @@ const activeTabKey = computed(() => {
   if (!workspaceTabs.value) return null;
   const path = route.path;
   const hit = workspaceTabs.value.find((t) => path.startsWith(t.prefix));
-  return hit?.key ?? 'kox';
+  // 非业务路由（/dashboard 等）回退首个 Tab；多 Tab 工作区首 Tab 即 kox，行为不变，
+  // 单 Tab 工作区（乐允 12）回退 factory，侧栏不因路由落在工厂前缀外而清空
+  return hit?.key ?? workspaceTabs.value[0].key;
 });
 
 // 内容工厂Pro / 内容创作任务 菜单在模块树中的位置约定
