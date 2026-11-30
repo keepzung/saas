@@ -109,7 +109,7 @@
           v-model:value="addParentId"
           style="width: 100%"
           placeholder="选择产品线"
-          :options="seriesOptions"
+          :options="parentOptions"
         />
       </div>
       <a-input
@@ -219,6 +219,14 @@ const seriesOptions = computed(() => {
 
 const brandRoot = computed(() => findRootRaw());
 
+// 新增产品的上级可选：产品线 + 品牌根（无产品线的树允许产品直接挂品牌下，2026-11-30 乐允区实测空下拉）
+const parentOptions = computed(() => {
+  const opts = [...seriesOptions.value];
+  const root = brandRoot.value;
+  if (root) opts.push({ label: `${root.display_name ?? root.name}（品牌）`, value: root.id });
+  return opts;
+});
+
 const openAdd = (kind) => {
   addKind.value = kind;
   const sel = selectedProduct.value;
@@ -233,7 +241,7 @@ const openAdd = (kind) => {
   let pid = null;
   if (selType === 'series') pid = sel.id;
   else if (selType === 'product') pid = sel.parentId;
-  if (pid == null) pid = seriesOptions.value[0]?.value ?? null;
+  if (pid == null) pid = seriesOptions.value[0]?.value ?? brandRoot.value?.id ?? null;
   addParentId.value = pid;
   addName.value = '';
   addOpen.value = true;
