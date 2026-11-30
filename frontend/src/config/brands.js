@@ -5,7 +5,7 @@ export const BRAND_THEMES = {
   2: { name: '荣威项目工作区', logo: '/images/login/roewe-logo.png', short: '荣威' },
   6: {
     name: '特斯拉项目工作区',
-    logo: '/images/login/leyun-logo.jpg',
+    logo: '/images/login/leyun-logo-v2.png', // 2026-11-30 换新版乐允 logo（同 12；旧版 leyun-logo.jpg 已停用）
     short: '特斯拉',
     logoH: 68, // 欢迎页头部 logo 高度（乐允横版 726×364，两轮放大 36→50→68）
     logoW: 300,
