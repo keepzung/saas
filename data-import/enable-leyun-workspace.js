@@ -25,7 +25,7 @@ if (fs.existsSync(envPath)) {
 
 const DRY_RUN = process.argv.includes('--dry-run');
 const BRAND_ID = 12;
-const BRAND_NAME = '乐允项目工作区';
+const BRAND_NAME = '乐允（1510）';
 const BRAND_SHORT = '乐允';
 // 成员来源：特斯拉(6)工作区全员镜像（乐允侧运营团队），保留各自 roleKey
 const MEMBER_SOURCE_BRAND = 6;
@@ -176,16 +176,21 @@ const COMPLIANCE_RULES = [
 const prisma = new PrismaClient();
 
 async function ensureBrand() {
-  const exist = await prisma.brand.findFirst({ where: { name: BRAND_NAME } });
-  if (exist) {
-    if (exist.id !== BRAND_ID) {
-      throw new Error(`发现同名品牌但 id=${exist.id} ≠ ${BRAND_ID}，前端配置按 12 写死，请先人工核对`);
+  // 同名但 id 不符 = 配置错位，直接报错；id=12 已存在但名字是旧名 = 改名（2026-11-30 定名「乐允（1510）」）
+  const sameName = await prisma.brand.findFirst({ where: { name: BRAND_NAME } });
+  if (sameName && sameName.id !== BRAND_ID) {
+    throw new Error(`发现同名品牌但 id=${sameName.id} ≠ ${BRAND_ID}，前端配置按 12 写死，请先人工核对`);
+  }
+  const byId = await prisma.brand.findUnique({ where: { id: BRAND_ID } });
+  if (byId) {
+    if (byId.name !== BRAND_NAME) {
+      if (!DRY_RUN) await prisma.brand.update({ where: { id: BRAND_ID }, data: { name: BRAND_NAME } });
+      console.log(`brand ${BRAND_ID} 改名: ${byId.name} → ${BRAND_NAME}`);
+    } else {
+      console.log(`brand ${BRAND_ID} 已存在: ${BRAND_NAME}`);
     }
-    console.log(`brand ${BRAND_ID} 已存在: ${BRAND_NAME}`);
     return;
   }
-  const idTaken = await prisma.brand.findUnique({ where: { id: BRAND_ID } });
-  if (idTaken) throw new Error(`brandId ${BRAND_ID} 已被占用（${idTaken.name}），请改用其他 id`);
   const company = await prisma.company.findFirst({ orderBy: { id: 'asc' } });
   if (!company) throw new Error('no company row found');
   if (!DRY_RUN) {
