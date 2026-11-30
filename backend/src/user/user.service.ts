@@ -338,6 +338,9 @@ export class UserService {
         operatorRole,
         operatorId,
       );
+      // 工作区默认菜单在 syncBrandMembers 内补授权，重取一次让响应带最新 moduleIds
+      const fresh = await this.prisma.user.findUnique({ where: { id: user.id }, select: USER_SELECT });
+      return { ...fresh, adopted: false };
     }
     return { ...user, adopted: false };
   }
