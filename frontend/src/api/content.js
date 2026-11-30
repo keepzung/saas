@@ -2,8 +2,20 @@ import request from './request';
 
 export const getProducts = (params) => request.get('/products', { params });
 
-export const createProduct = (data, params) =>
-  request.post('/content-pro/product-node', data, { params });
+// 第二参兼容两种传法：brandId 数字（DataLibraryView/MaterialLibraryView）或完整 params 对象。
+// ⚠️ axios 1.7 对 {params: 数字} 直接抛 "target must be an object"（请求未发出、无响应），
+// 表象是「新增失败：请求失败」——2026-11-30 乐允区新增产品线/产品失败真凶，勿再误判为广告拦截
+export const createProduct = (data, brandIdOrParams) =>
+  request.post(
+    '/content-pro/product-node',
+    data,
+    {
+      params:
+        typeof brandIdOrParams === 'number' || typeof brandIdOrParams === 'string'
+          ? { brandId: brandIdOrParams }
+          : brandIdOrParams,
+    },
+  );
 
 export const importProducts = (data, params) =>
   request.post('/products/import', data, { params });
