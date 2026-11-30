@@ -227,6 +227,60 @@ export class UserService {
     return nodes.map((n) => n.id);
   }
 
+  /** 工作区默认菜单：成员加入该工作区即自动授权整棵子树（严格分配制的工作区级例外）。
+   *  12（乐允（1510））：内容工厂专区，新成员进区直接可见工厂菜单，无需重跑开区脚本 */
+  private static readonly BRAND_DEFAULT_MODULE_KEYS: Record<number, string> = {
+    12: 'm_factory',
+  };
+
+  /** 按 key 取整棵子树的模块 id（含自身；逐层下钻防深递归） */
+  private async subtreeModuleIds(key: string): Promise<number[]> {
+    const root = await this.prisma.moduleNode.findUnique({ where: { key } });
+    if (!root) return [];
+    const ids = [root.id];
+    let frontier = [root.id];
+    while (frontier.length) {
+      const kids = await this.prisma.moduleNode.findMany({
+        where: { parentId: { in: frontier } },
+        select: { id: true },
+      });
+      frontier = kids.map((k) => k.id);
+      ids.push(...frontier);
+    }
+    return ids;
+  }
+
+  /** 用户所在工作区带默认菜单 → 幂等补授权（超管默认全模块，跳过） */
+  private async ensureBrandDefaultModules(userId: number) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true, moduleIds: true },
+    });
+    if (!user || user.role === 'ADMIN') return;
+    const brandIds = await this.prisma.brandMember.findMany({
+      where: { userId },
+      select: { brandId: true },
+    });
+    const keys = [
+      ...new Set(
+        brandIds
+          .map((b) => UserService.BRAND_DEFAULT_MODULE_KEYS[b.brandId])
+          .filter((k): k is string => !!k),
+      ),
+    ];
+    if (!keys.length) return;
+    const want = new Set<number>();
+    for (const key of keys) {
+      for (const id of await this.subtreeModuleIds(key)) want.add(id);
+    }
+    const missing = [...want].filter((id) => !user.moduleIds.includes(id));
+    if (!missing.length) return;
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { moduleIds: { push: missing } },
+    });
+  }
+
   async createUser(operatorId: number, dto: CreateUserDto) {
     const operatorRole = await this.assertOperator(operatorId);
     if (operatorRole !== 'ADMIN' && dto.role === 'ADMIN') {
@@ -365,6 +419,8 @@ export class UserService {
         await this.prisma.brandMember.create({
           data: { brandId, userId, roleKey },
         });
+        // 新加入带默认菜单的工作区 → 自动补授权（幂等）
+        await this.ensureBrandDefaultModules(userId);
       }
     }
   }
@@ -493,6 +549,10 @@ export class UserService {
             update: {},
             create: { brandId: r.brandId, userId, roleKey: r.roleKey },
           });
+        }
+        // 批量导入同样适用工作区默认菜单（幂等补授权）
+        if (brandRoles.length) {
+          await this.ensureBrandDefaultModules(userId);
         }
 
         // KOS 矩阵账号绑定（1:1）
