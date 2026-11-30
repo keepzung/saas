@@ -45,7 +45,9 @@ const routes = [
   {
     path: '/',
     component: DefaultLayout,
-    redirect: '/dashboard',
+    // 裸域名落地欢迎页（与登录后跳转一致）；旧值 /dashboard 是 CRM 数据总览，
+    // 在乐允(12)等无 CRM 的工作区是空白页——2026-11-30 admin 实测误入
+    redirect: '/welcome',
     children: [
       {
         path: 'dashboard',
