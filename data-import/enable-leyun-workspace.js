@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // 乐允(brandId=12) 工作区启用（幂等，可重跑）——2026-11-30
 // 定位：乐允=特斯拉的广告代理，独立工作区，工作区内只有内容工厂板块，与特斯拉(6)完全隔离。
-// 范围：Brand 行 → ADMIN BrandMember + 特斯拉(6)成员镜像（保留原 roleKey）
-//       → BrandQuota 2000 → 素材类型标签×4 → 产品×4（特斯拉车系，初稿占位待官方资料替换）
+// 成员：不自动拉人（2026-11-30 用户拍板：当日镜像的特斯拉(6)成员已全部撤出，
+//       之后由 ADMIN 管理员在用户管理里手工添加；加完人重跑本脚本即补菜单授权）。
+// 范围：Brand 行 → ADMIN BrandMember → BrandQuota 2000 → 素材类型标签×4
+//       → 产品×4（特斯拉车系，初稿占位待官方资料替换）
 //       → 创作策略×7（前 5 启用、后 2 备用）→ 合规红线×4 → 菜单授权（仅 m_factory 子树）
 // 明确不做：不授 内容创作任务(m_kox_g_task2)/灵感引擎(m_hotspot)；不写特斯拉工作区任何数据；
 //          前端品牌化（logo/单 Tab/菜单隐藏）在 frontend/src/config/brands.js + public/images/login/leyun-logo-v2.png
@@ -27,8 +29,6 @@ const DRY_RUN = process.argv.includes('--dry-run');
 const BRAND_ID = 12;
 const BRAND_NAME = '乐允（1510）';
 const BRAND_SHORT = '乐允';
-// 成员来源：特斯拉(6)工作区全员镜像（乐允侧运营团队），保留各自 roleKey
-const MEMBER_SOURCE_BRAND = 6;
 
 // 素材类型标签 ×4（与东风/大众/日产同款基线）
 const TYPE_TAGS = ['整车外观', '前排内饰', '用车场景', '默认占位引导'];
@@ -200,7 +200,7 @@ async function ensureBrand() {
 }
 
 async function ensureMembers() {
-  // 1) 超管 ADMIN 兜底
+  // 只确保超管 ADMIN 在区内；业务成员由管理员在用户管理手工添加（加人后重跑本脚本补菜单授权）
   let created = 0;
   const admins = await prisma.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } });
   for (const u of admins) {
@@ -209,21 +209,7 @@ async function ensureMembers() {
     if (!DRY_RUN) await prisma.brandMember.create({ data: { brandId: BRAND_ID, userId: u.id, roleKey: 'ADMIN' } });
     created += 1;
   }
-  console.log(`BrandMember: ADMIN ${admins.length} 人，新建 ${created} 条`);
-  // 2) 特斯拉(6)成员镜像（保留 roleKey，幂等）
-  const src = await prisma.brandMember.findMany({ where: { brandId: MEMBER_SOURCE_BRAND } });
-  let mirrored = 0;
-  for (const m of src) {
-    const exist = await prisma.brandMember.findFirst({
-      where: { brandId: BRAND_ID, userId: m.userId, roleKey: m.roleKey },
-    });
-    if (exist) continue;
-    if (!DRY_RUN) {
-      await prisma.brandMember.create({ data: { brandId: BRAND_ID, userId: m.userId, roleKey: m.roleKey } });
-    }
-    mirrored += 1;
-  }
-  console.log(`BrandMember: 镜像品牌${MEMBER_SOURCE_BRAND}成员 ${src.length} 人，新建 ${mirrored} 条`);
+  console.log(`BrandMember: ADMIN ${admins.length} 人，新建 ${created} 条（业务成员由管理员手工添加）`);
 }
 
 async function main() {
