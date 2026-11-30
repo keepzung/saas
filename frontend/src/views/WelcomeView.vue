@@ -150,7 +150,15 @@ const categories = computed(() => {
         .filter((cat) => !hidden.includes(cat.name))
         .map((cat) => ({
           ...cat,
-          children: (cat.children ?? []).filter((g) => !hidden.includes(g.name)),
+          // 叶子同样按隐藏名单过滤（乐允12 等灰度工作区：模板库/案例库等隐藏页不应出现在卡片清单里）
+          children: (cat.children ?? [])
+            .filter((g) => !hidden.includes(g.name))
+            .map((g) =>
+              g.children?.length
+                ? { ...g, children: g.children.filter((f) => !hidden.includes(f.name)) }
+                : g,
+            )
+            .filter((g) => g.path || (g.children ?? []).length > 0),
         }))
         .filter((cat) => (cat.children ?? []).length > 0);
   // 配置了顶部工作区 Tab 的品牌（东风/格力）：KOX 分类下可见页面若全部属于其他 Tab
