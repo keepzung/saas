@@ -5,7 +5,8 @@
         <a-radio-button value="7">近7天</a-radio-button>
         <a-radio-button value="30">近30天</a-radio-button>
       </a-radio-group>
-      <a-range-picker v-model:value="range" size="small" @change="reload" />
+      <a-range-picker v-model:value="range" size="small" @change="onRangeChange" />
+<a-button size="small" :type="rangeDirty ? 'primary' : 'default'" style="margin-left: 8px; flex: none" @click="applyRange">搜索</a-button>
       <a-select
         v-model:value="accountType"
         size="small"
@@ -127,6 +128,31 @@ const pageTitle = computed(() => props.embeddedTitle || '区域数据分析');
 
 const quick = ref('7');
 const range = ref([dayjs().subtract(6, 'day'), dayjs()]);
+// 实际参与查询的区间：仅快捷档位或「搜索」按钮会更新，改日期不再即时生效
+const appliedRange = ref([...range.value]);
+// 自定义区间改完不立即查询，等「搜索」按钮提交（防只改开始日期触发混合区间）
+function onRangeChange() {
+  quick.value = undefined;
+}
+const rangeDirty = computed(
+  () =>
+    !appliedRange.value?.[0] ||
+    !range.value?.[0] ||
+    appliedRange.value[0]?.format('YYYY-MM-DD') !== range.value[0]?.format('YYYY-MM-DD') ||
+    appliedRange.value[1]?.format('YYYY-MM-DD') !== range.value[1]?.format('YYYY-MM-DD'),
+);
+function applyRange() {
+  if (!range.value?.[0] || !range.value[1]) {
+    message.warning('请选择完整的开始和结束日期');
+    return;
+  }
+  if (range.value[0].isAfter(range.value[1])) {
+    message.warning('开始日期不能晚于结束日期');
+    return;
+  }
+  appliedRange.value = [...range.value];
+  reload();
+}
 const accountType = ref(undefined);
 const loading = ref(false);
 const rows = ref({ regions: [], tags: [], metric_note: '' });
@@ -287,9 +313,9 @@ const tagColumns = computed(() => [
 
 function dateParams() {
   const p = { brandId: auth.currentBrandId ?? undefined };
-  if (range.value?.[0]) {
-    p.start = range.value[0].format('YYYY-MM-DD');
-    p.end = range.value[1].format('YYYY-MM-DD');
+  if (appliedRange.value?.[0]) {
+    p.start = appliedRange.value[0].format('YYYY-MM-DD');
+    p.end = appliedRange.value[1].format('YYYY-MM-DD');
   }
   if (accountType.value) p.accountType = accountType.value;
   return p;
@@ -320,6 +346,7 @@ async function reload() {
 function onQuickChange() {
   const days = Number(quick.value);
   range.value = [dayjs().subtract(days - 1, 'day'), dayjs()];
+  appliedRange.value = [...range.value];
   reload();
 }
 

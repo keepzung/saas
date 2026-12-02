@@ -9,6 +9,7 @@
         <a-radio-button value="custom">自定义</a-radio-button>
       </a-radio-group>
       <a-range-picker v-model:value="range" :disabled="preset !== 'custom'" @change="load" />
+<a-button size="small" :type="rangeDirty ? 'primary' : 'default'" style="margin-left: 8px; flex: none" @click="applyRange">搜索</a-button>
       <a-button type="primary" @click="load">查询</a-button>
       <a-button @click="doExport">导出周期数据表</a-button>
     </FilterTopbar>
@@ -84,6 +85,31 @@ const isTesla = computed(() => (auth.currentBrandId ?? 0) === 6);
 const loading = ref(false);
 const preset = ref('7');
 const range = ref([dayjs().subtract(6, 'day'), dayjs()]);
+// 实际参与查询的区间：仅快捷档位或「搜索」按钮会更新，改日期不再即时生效
+const appliedRange = ref([...range.value]);
+// 自定义区间改完不立即查询，等「搜索」按钮提交（防只改开始日期触发混合区间）
+function onRangeChange() {
+  /* 草稿态：不触发查询 */
+}
+const rangeDirty = computed(
+  () =>
+    !appliedRange.value?.[0] ||
+    !range.value?.[0] ||
+    appliedRange.value[0]?.format('YYYY-MM-DD') !== range.value[0]?.format('YYYY-MM-DD') ||
+    appliedRange.value[1]?.format('YYYY-MM-DD') !== range.value[1]?.format('YYYY-MM-DD'),
+);
+function applyRange() {
+  if (!range.value?.[0] || !range.value[1]) {
+    message.warning('请选择完整的开始和结束日期');
+    return;
+  }
+  if (range.value[0].isAfter(range.value[1])) {
+    message.warning('开始日期不能晚于结束日期');
+    return;
+  }
+  appliedRange.value = [...range.value];
+  load();
+}
 const tab = ref('base');
 
 const summary = ref({});
@@ -138,11 +164,12 @@ function applyPreset() {
   const start =
     preset.value === 'yesterday' ? dayjs().subtract(1, 'day') : end.subtract(Number(preset.value) - 1, 'day');
   range.value = [start, end];
+  appliedRange.value = [...range.value];
   load();
 }
 
 async function load() {
-  const [s, e] = range.value ?? [];
+  const [s, e] = appliedRange.value ?? [];
   if (!s || !e) return;
   loading.value = true;
   try {
@@ -198,7 +225,7 @@ function doExport() {
         })),
       },
     ],
-    `投流周期报表${byType ? `_${tab.value}` : ''}_${range.value?.[0]?.format('YYYYMMDD')}-${range.value?.[1]?.format('YYYYMMDD')}.xlsx`,
+    `投流周期报表${byType ? `_${tab.value}` : ''}_${appliedRange.value?.[0]?.format('YYYYMMDD')}-${appliedRange.value?.[1]?.format('YYYYMMDD')}.xlsx`,
   );
   message.success('已导出');
 }

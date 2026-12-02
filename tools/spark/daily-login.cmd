@@ -39,12 +39,10 @@ call :dologin MDD 5
 echo [5/6] Dongfeng - DF, brand 7 ...
 call :dologin DF 7
 
-if defined SKIP_GREE (
-  echo [6/6] Gree skipped - SKIP_GREE is set
-) else (
-  echo [6/6] Gree - GREE, brand 8 ...
-  call :dologin GREE 8
-)
+rem 2026-11-30: Gree is now a fixed daily step (user decision). The old
+rem "if defined SKIP_GREE" branch is removed on purpose - never re-add it.
+echo [6/6] Gree - GREE, brand 8 ...
+call :dologin GREE 8
 
 echo ===== daily login routine done, cookies pushed to prod =====
 pause

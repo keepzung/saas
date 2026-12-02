@@ -6,7 +6,8 @@
         <a-radio-button value="douyin">抖音</a-radio-button>
         <a-radio-button value="xhs">小红书</a-radio-button>
       </a-radio-group>
-      <a-range-picker v-model:value="range" size="small" @change="reloadAll" />
+      <a-range-picker v-model:value="range" size="small" @change="onRangeChange" />
+<a-button size="small" :type="rangeDirty ? 'primary' : 'default'" style="margin-left: 8px; flex: none" @click="applyRange">搜索</a-button>
       <a-button size="small" @click="exportCsv">
         <DownloadOutlined /> 导出
       </a-button>
@@ -252,6 +253,31 @@ const columns = [
 const ov = ref({});
 const platform = ref('');
 const range = ref([dayjs().subtract(29, 'day'), dayjs()]);
+// 实际参与查询的区间：仅快捷档位或「搜索」按钮会更新，改日期不再即时生效
+const appliedRange = ref([...range.value]);
+// 自定义区间改完不立即查询，等「搜索」按钮提交（防只改开始日期触发混合区间）
+function onRangeChange() {
+  /* 草稿态：不触发查询 */
+}
+const rangeDirty = computed(
+  () =>
+    !appliedRange.value?.[0] ||
+    !range.value?.[0] ||
+    appliedRange.value[0]?.format('YYYY-MM-DD') !== range.value[0]?.format('YYYY-MM-DD') ||
+    appliedRange.value[1]?.format('YYYY-MM-DD') !== range.value[1]?.format('YYYY-MM-DD'),
+);
+function applyRange() {
+  if (!range.value?.[0] || !range.value[1]) {
+    message.warning('请选择完整的开始和结束日期');
+    return;
+  }
+  if (range.value[0].isAfter(range.value[1])) {
+    message.warning('开始日期不能晚于结束日期');
+    return;
+  }
+  appliedRange.value = [...range.value];
+  reloadAll();
+}
 
 const list = ref([]);
 const total = ref(0);
@@ -285,8 +311,8 @@ async function reloadOverview() {
       brandId: auth.currentBrandId ?? undefined,
     };
     if (range.value?.[0]) {
-      params.start = range.value[0].format('YYYY-MM-DD');
-      params.end = range.value[1].format('YYYY-MM-DD');
+      params.start = appliedRange.value[0].format('YYYY-MM-DD');
+      params.end = appliedRange.value[1].format('YYYY-MM-DD');
     }
     ov.value = await getInsightOverview(params);
     nextTick(renderChart);

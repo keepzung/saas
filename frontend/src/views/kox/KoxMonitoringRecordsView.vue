@@ -1,7 +1,8 @@
 <template>
   <PageWrapper title="添加记录">
     <FilterTopbar>
-      <a-range-picker v-model:value="range" @change="reload" />
+      <a-range-picker v-model:value="range" @change="onRangeChange" />
+<a-button size="small" :type="rangeDirty ? 'primary' : 'default'" style="margin-left: 8px; flex: none" @click="applyRange">搜索</a-button>
       <a-input-search
         v-model:value="keyword"
         placeholder="账号名称 / 门店"
@@ -39,7 +40,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { message } from 'ant-design-vue';
 import dayjs from 'dayjs';
 import PageWrapper from '../../components/PageWrapper.vue';
@@ -55,6 +56,31 @@ const total = ref(0);
 const page = ref(1);
 const pageSize = ref(20);
 const range = ref([]);
+// 实际参与查询的区间：仅快捷档位或「搜索」按钮会更新，改日期不再即时生效
+const appliedRange = ref([...range.value]);
+// 自定义区间改完不立即查询，等「搜索」按钮提交（防只改开始日期触发混合区间）
+function onRangeChange() {
+  /* 草稿态：不触发查询 */
+}
+const rangeDirty = computed(
+  () =>
+    !appliedRange.value?.[0] ||
+    !range.value?.[0] ||
+    appliedRange.value[0]?.format('YYYY-MM-DD') !== range.value[0]?.format('YYYY-MM-DD') ||
+    appliedRange.value[1]?.format('YYYY-MM-DD') !== range.value[1]?.format('YYYY-MM-DD'),
+);
+function applyRange() {
+  if (!range.value?.[0] || !range.value[1]) {
+    message.warning('请选择完整的开始和结束日期');
+    return;
+  }
+  if (range.value[0].isAfter(range.value[1])) {
+    message.warning('开始日期不能晚于结束日期');
+    return;
+  }
+  appliedRange.value = [...range.value];
+  reload();
+}
 const keyword = ref('');
 
 const columns = [
@@ -89,8 +115,8 @@ async function load() {
       order: 'desc',
       keyword: keyword.value || undefined,
     };
-    if (range.value?.[0]) params.createdAtStart = range.value[0].format('YYYY-MM-DD');
-    if (range.value?.[1]) params.createdAtEnd = range.value[1].format('YYYY-MM-DD 23:59:59');
+    if (appliedRange.value?.[0]) params.createdAtStart = appliedRange.value[0].format('YYYY-MM-DD');
+    if (appliedRange.value?.[1]) params.createdAtEnd = appliedRange.value[1].format('YYYY-MM-DD 23:59:59');
     const data = await getKoxAccounts(params);
     const rows = data.list ?? [];
     total.value = data.total ?? rows.length;

@@ -7,6 +7,7 @@
           <a-radio-button :value="30">近30天</a-radio-button>
         </a-radio-group>
         <a-range-picker v-model:value="range" size="small" @change="onRangeChange" />
+        <a-button size="small" :type="rangeDirty ? 'primary' : 'default'" style="margin-left: 8px; flex: none" @click="applyRange">搜索</a-button>
         <a-select
           v-if="!isTesla"
           v-model:value="accountType"
@@ -514,6 +515,32 @@ const DEMO_ACCOUNTS = [
 
 const days = ref(7);
 const range = ref([]);
+// 实际参与查询的区间：仅快捷档位或「搜索」按钮会更新，改日期不再即时生效
+const appliedRange = ref([...range.value]);
+// 自定义区间改完不立即查询，等「搜索」按钮提交（防只改开始日期触发混合区间）
+function onRangeChange() {
+  /* 草稿态：不触发查询 */
+}
+const rangeDirty = computed(
+  () =>
+    !appliedRange.value?.[0] ||
+    !range.value?.[0] ||
+    appliedRange.value[0]?.format('YYYY-MM-DD') !== range.value[0]?.format('YYYY-MM-DD') ||
+    appliedRange.value[1]?.format('YYYY-MM-DD') !== range.value[1]?.format('YYYY-MM-DD'),
+);
+function applyRange() {
+  if (!range.value?.[0] || !range.value[1]) {
+    message.warning('请选择完整的开始和结束日期');
+    return;
+  }
+  if (range.value[0].isAfter(range.value[1])) {
+    message.warning('开始日期不能晚于结束日期');
+    return;
+  }
+  appliedRange.value = [...range.value];
+  page.value = 1;
+  reload();
+}
 const mode = ref('loading');
 const loading = ref(false);
 const cookieValid = ref(undefined);
@@ -601,11 +628,11 @@ function fmtWan(v) {
 }
 
 function realParams(extra = {}) {
-  const hasRange = range.value?.[0] && range.value?.[1];
+  const hasRange = appliedRange.value?.[0] && appliedRange.value?.[1];
   return {
     brandId: auth.currentBrandId ?? 2,
-    start: hasRange ? range.value[0].format('YYYY-MM-DD') : dayjs().subtract(days.value - 1, 'day').format('YYYY-MM-DD'),
-    end: hasRange ? range.value[1].format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
+    start: hasRange ? appliedRange.value[0].format('YYYY-MM-DD') : dayjs().subtract(days.value - 1, 'day').format('YYYY-MM-DD'),
+    end: hasRange ? appliedRange.value[1].format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
     ...(accountType.value ? { accountType: accountType.value } : {}),
     ...(storeKeyword.value.trim() ? { keyword: storeKeyword.value.trim() } : {}),
     ...extra,
@@ -623,10 +650,7 @@ function onDaysChange() {
   reload();
 }
 function onRangeChange() {
-  if (range.value?.[0] && range.value?.[1]) {
-    page.value = 1;
-    reload();
-  }
+  /* 草稿态：不触发查询，等「搜索」按钮提交 */
 }
 
 async function reload() {
@@ -1142,11 +1166,11 @@ const noteColumns = computed(() => {
 });
 
 function noteParams(extra = {}) {
-  const hasRange = range.value?.[0] && range.value?.[1];
+  const hasRange = appliedRange.value?.[0] && appliedRange.value?.[1];
   return {
     brandId: auth.currentBrandId ?? 2,
-    start: hasRange ? range.value[0].format('YYYY-MM-DD') : dayjs().subtract(days.value - 1, 'day').format('YYYY-MM-DD'),
-    end: hasRange ? range.value[1].format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
+    start: hasRange ? appliedRange.value[0].format('YYYY-MM-DD') : dayjs().subtract(days.value - 1, 'day').format('YYYY-MM-DD'),
+    end: hasRange ? appliedRange.value[1].format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
     ...(noteRtbFilter.value !== 'all' ? { isRtbAdver: noteRtbFilter.value } : {}),
     ...(noteKeyword.value ? { keyword: noteKeyword.value.trim() } : {}),
     ...(isTesla.value && noteRegionFilter.value !== '全部大区' ? { regionName: noteRegionFilter.value } : {}),
@@ -1239,8 +1263,8 @@ function authorParams() {
   const hasRange = range.value?.[0] && range.value?.[1];
   return {
     brandId: auth.currentBrandId ?? 2,
-    start: hasRange ? range.value[0].format('YYYY-MM-DD') : dayjs().subtract(days.value - 1, 'day').format('YYYY-MM-DD'),
-    end: hasRange ? range.value[1].format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
+    start: hasRange ? appliedRange.value[0].format('YYYY-MM-DD') : dayjs().subtract(days.value - 1, 'day').format('YYYY-MM-DD'),
+    end: hasRange ? appliedRange.value[1].format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
     ...(noteKeyword.value ? { keyword: noteKeyword.value.trim() } : {}),
     group: 'author',
     page: 1,

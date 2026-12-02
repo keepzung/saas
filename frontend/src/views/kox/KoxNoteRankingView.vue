@@ -29,6 +29,7 @@
           :placeholder="['开始日期', '结束日期']"
           @change="onDateRangeChange"
         />
+        <a-button size="small" :type="rangeDirty ? 'primary' : 'default'" style="margin-left: 8px; flex: none" @click="applyRange">搜索</a-button>
         <a-input-search
           v-model:value="keyword"
           size="small"
@@ -404,6 +405,33 @@ function rint(min, max) {
 
 const days = ref(30);
 const dateRange = ref(null);
+// 实际参与查询的区间：仅快捷档位或「搜索」按钮会更新，改日期不再即时生效
+const appliedDateRange = ref([...dateRange.value]);
+// 自定义区间改完不立即查询，等「搜索」按钮提交（防只改开始日期触发混合区间）
+function onDateRangeChangeDraft() {
+  /* 草稿态：不触发查询 */
+}
+const rangeDirty = computed(
+  () =>
+    !appliedDateRange.value?.[0] ||
+    !dateRange.value?.[0] ||
+    appliedDateRange.value[0]?.format('YYYY-MM-DD') !== dateRange.value[0]?.format('YYYY-MM-DD') ||
+    appliedDateRange.value[1]?.format('YYYY-MM-DD') !== dateRange.value[1]?.format('YYYY-MM-DD'),
+);
+function applyRange() {
+  if (!dateRange.value?.[0] || !dateRange.value[1]) {
+    message.warning('请选择完整的开始和结束日期');
+    return;
+  }
+  if (dateRange.value[0].isAfter(dateRange.value[1])) {
+    message.warning('开始日期不能晚于结束日期');
+    return;
+  }
+  appliedDateRange.value = [...dateRange.value];
+  days.value = null;
+  page.value = 1;
+  onFilterChange();
+}
 const notes = ref([]);
 const accounts = ref([]);
 const loading = ref(false);
@@ -827,11 +855,11 @@ function regenerate() {
 }
 
 function realParams(extra = {}) {
-  const custom = dateRange.value?.length === 2;
+  const custom = appliedDateRange.value?.length === 2;
   return {
     brandId: auth.currentBrandId ?? undefined,
-    start: custom ? dateRange.value[0] : dayjs().subtract(days.value - 1, 'day').format('YYYY-MM-DD'),
-    end: custom ? dateRange.value[1] : dayjs().format('YYYY-MM-DD'),
+    start: custom ? appliedDateRange.value[0] : dayjs().subtract(days.value - 1, 'day').format('YYYY-MM-DD'),
+    end: custom ? appliedDateRange.value[1] : dayjs().format('YYYY-MM-DD'),
     order: order.value === 'ascend' ? 'asc' : 'desc',
     ...(typeFilter.value !== '全部' ? { category: typeFilter.value } : {}),
     ...(modelFilter.value !== '全部车型' ? { modelTag: modelFilter.value } : {}),
@@ -921,6 +949,7 @@ async function fetchAllRealRows() {
 
 function onDaysChange() {
   dateRange.value = null;
+  appliedDateRange.value = null;
   page.value = 1;
   if (mode.value === 'real') loadReal();
   else regenerate();
@@ -929,9 +958,7 @@ function onDaysChange() {
 
 // 自定义日期范围优先于「近7天/近30天」快捷按钮
 function onDateRangeChange() {
-  if (dateRange.value?.length === 2) days.value = null;
-  page.value = 1;
-  onFilterChange();
+  /* 草稿态：不触发查询，等「搜索」按钮提交 */
 }
 
 function onFilterChange() {
