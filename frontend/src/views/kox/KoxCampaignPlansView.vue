@@ -649,10 +649,6 @@ function onDaysChange() {
   page.value = 1;
   reload();
 }
-function onRangeChange() {
-  /* 草稿态：不触发查询，等「搜索」按钮提交 */
-}
-
 async function reload() {
   if (mode.value !== 'real') return probeAndLoad();
   loading.value = true;
