@@ -406,7 +406,7 @@ function rint(min, max) {
 const days = ref(30);
 const dateRange = ref(null);
 // 实际参与查询的区间：仅快捷档位或「搜索」按钮会更新，改日期不再即时生效
-const appliedDateRange = ref([...dateRange.value]);
+const appliedDateRange = ref(null);
 // 自定义区间改完不立即查询，等「搜索」按钮提交（防只改开始日期触发混合区间）
 function onDateRangeChangeDraft() {
   /* 草稿态：不触发查询 */
