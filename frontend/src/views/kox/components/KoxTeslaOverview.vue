@@ -8,6 +8,13 @@
             <a-radio-button value="30">近30天</a-radio-button>
           </a-radio-group>
           <a-range-picker v-model:value="range" size="small" @change="onRangeChange" />
+          <a-button
+            size="small"
+            :type="rangeDirty ? 'primary' : 'default'"
+            class="range-apply"
+            @click="applyRange"
+            >搜索</a-button
+          >
           <span class="f-label">账号标签：</span>
           <a-select
             v-model:value="accountTag"
@@ -282,6 +289,8 @@ const RANK_METRICS = [
 
 const quick = ref('30');
 const range = ref([dayjs().subtract(29, 'day'), dayjs()]);
+// 实际参与查询的区间：仅快捷档位或「搜索」按钮会更新，改日期不再即时生效
+const appliedRange = ref([dayjs().subtract(29, 'day'), dayjs()]);
 const accountTag = ref([]);
 const regionName = ref('');
 const tagOptions = ref([]);
@@ -324,9 +333,9 @@ const rankValue = (r) => r[rankField.value];
 
 function dateParams() {
   const p = { brandId: auth.currentBrandId ?? undefined };
-  if (range.value?.[0]) {
-    p.start = range.value[0].format('YYYY-MM-DD');
-    p.end = range.value[1].format('YYYY-MM-DD');
+  if (appliedRange.value?.[0]) {
+    p.start = appliedRange.value[0].format('YYYY-MM-DD');
+    p.end = appliedRange.value[1].format('YYYY-MM-DD');
   }
   // 账号标签多选：逗号分隔传后端（overview/noteFilters/account-ranking 均按 in 列表解析）
   if (accountTag.value?.length) p.accountTag = accountTag.value.join(',');
@@ -386,10 +395,34 @@ async function loadHot() {
 function onQuickChange() {
   const days = Number(quick.value);
   range.value = [dayjs().subtract(days - 1, 'day'), dayjs()];
+  appliedRange.value = [...range.value];
   reload();
 }
 
+// 自定义区间改完不立即查询（客户只改开始日期就触发了混合区间，如 10-01~今天）；
+// 等「搜索」按钮 applyRange 提交，草稿与已应用不一致时按钮高亮提示。
 function onRangeChange() {
+  quick.value = undefined;
+}
+
+const rangeDirty = computed(
+  () =>
+    !appliedRange.value?.[0] ||
+    !range.value?.[0] ||
+    appliedRange.value[0].format('YYYY-MM-DD') !== range.value[0].format('YYYY-MM-DD') ||
+    appliedRange.value[1]?.format('YYYY-MM-DD') !== range.value[1]?.format('YYYY-MM-DD'),
+);
+
+function applyRange() {
+  if (!range.value?.[0] || !range.value?.[1]) {
+    message.warning('请选择完整的开始和结束日期');
+    return;
+  }
+  if (range.value[0].isAfter(range.value[1])) {
+    message.warning('开始日期不能晚于结束日期');
+    return;
+  }
+  appliedRange.value = [...range.value];
   reload();
 }
 
@@ -680,6 +713,10 @@ onBeforeUnmount(() => {
 .f-label {
   color: var(--color-text-secondary);
   font-size: 13px;
+}
+
+.range-apply {
+  flex: none;
 }
 
 .strip-card {
