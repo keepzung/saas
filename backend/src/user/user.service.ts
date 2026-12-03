@@ -214,14 +214,29 @@ export class UserService {
     return 'kos_operator';
   }
 
-  /** 普通用户新建默认模块：内容创作任务 → 任务列表 + 任务详情（不含派发新任务），按 path 解析（节点缺失时回退为空 = 严格分配制） */
-  private async defaultSalesModuleIds(): Promise<number[]> {
+  /** 工作区专属新建默认模块（按 path 精确授权，区别于下方按子树的 KEYS 机制）。
+   *  7（东风奕境）：人设管理 / 钩子管理 / 小红书图文 / 小红书图文(批量) / 历史记录 / 任务列表（不含任务详情） */
+  private static readonly BRAND_DEFAULT_MODULE_PATHS: Record<number, string[]> = {
+    7: [
+      '/content-pro/config/personas',
+      '/content-pro/config/hooks',
+      '/content-pro/content-factory/xhs-image-text-single',
+      '/content-pro/content-factory/xhs-image-text-batch',
+      '/content-pro/history',
+      '/kox_task/content-task/task-list',
+    ],
+  };
+
+  /** 普通用户新建默认模块：默认= 内容创作任务 → 任务列表 + 任务详情（不含派发新任务）；
+   *  工作区专属配置优先。按 path 解析（节点缺失时回退为空 = 严格分配制） */
+  private async defaultSalesModuleIds(brandId?: number): Promise<number[]> {
+    const paths =
+      (brandId != null && UserService.BRAND_DEFAULT_MODULE_PATHS[brandId]) || [
+        '/kox_task/content-task/task-list',
+        '/kox_task/content-task/task-detail',
+      ];
     const nodes = await this.prisma.moduleNode.findMany({
-      where: {
-        path: {
-          in: ['/kox_task/content-task/task-list', '/kox_task/content-task/task-detail'],
-        },
-      },
+      where: { path: { in: paths } },
       select: { id: true },
     });
     return nodes.map((n) => n.id);
@@ -250,7 +265,7 @@ export class UserService {
     return ids;
   }
 
-  /** 用户所在工作区带默认菜单 → 幂等补授权（超管默认全模块，跳过） */
+  /** 用户所在工作区带默认菜单（子树 KEYS + 精确 PATHS）→ 幂等补授权（超管默认全模块，跳过） */
   private async ensureBrandDefaultModules(userId: number) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -268,16 +283,47 @@ export class UserService {
           .filter((k): k is string => !!k),
       ),
     ];
-    if (!keys.length) return;
+    const pathLists = [
+      ...new Set(
+        brandIds
+          .map((b) => UserService.BRAND_DEFAULT_MODULE_PATHS[b.brandId])
+          .filter((p): p is string[] => !!p),
+      ),
+    ];
+    if (!keys.length && !pathLists.length) return;
     const want = new Set<number>();
     for (const key of keys) {
       for (const id of await this.subtreeModuleIds(key)) want.add(id);
+    }
+    for (const paths of pathLists) {
+      const nodes = await this.prisma.moduleNode.findMany({
+        where: { path: { in: paths } },
+        select: { id: true },
+      });
+      for (const n of nodes) want.add(n.id);
     }
     const missing = [...want].filter((id) => !user.moduleIds.includes(id));
     if (!missing.length) return;
     await this.prisma.user.update({
       where: { id: userId },
       data: { moduleIds: { push: missing } },
+    });
+  }
+
+  /** 自动领取任务的工作区：KOS 员工加入即挂为该工作区全部未作废任务（进行中 + 历史已截止）的目标。
+   *  背景：任务派发对象创建后不可修改，新账号在原机制下永远看不到存量任务 */
+  private static readonly BRAND_AUTO_CLAIM_TASKS = new Set([7]);
+
+  private async ensureBrandDefaultTaskClaims(userId: number, brandId: number) {
+    if (!UserService.BRAND_AUTO_CLAIM_TASKS.has(brandId)) return;
+    const tasks = await this.prisma.contentTask.findMany({
+      where: { brandId, status: { not: 'voided' } },
+      select: { id: true },
+    });
+    if (!tasks.length) return;
+    await this.prisma.contentTaskTarget.createMany({
+      data: tasks.map((t) => ({ taskId: t.id, userId })),
+      skipDuplicates: true,
     });
   }
 
@@ -315,9 +361,9 @@ export class UserService {
       return { ...adopted, adopted: true };
     }
 
-    // 普通用户未显式指定模块 → 默认仅授「内容创作任务」的任务列表/任务详情；其余角色未指定 = 空（严格分配制：需管理员在「分配权限」中授权后才可见业务页面）
+    // 普通用户未显式指定模块 → 默认仅授「内容创作任务」的任务列表/任务详情（工作区专属默认优先）；其余角色未指定 = 空（严格分配制：需管理员在「分配权限」中授权后才可见业务页面）
     const moduleIds =
-      dto.moduleIds ?? (dto.role === 'SALES' ? await this.defaultSalesModuleIds() : []);
+      dto.moduleIds ?? (dto.role === 'SALES' ? await this.defaultSalesModuleIds(dto.brandId) : []);
     const user = await this.prisma.user.create({
       data: {
         phone: dto.phone,
@@ -424,6 +470,10 @@ export class UserService {
         });
         // 新加入带默认菜单的工作区 → 自动补授权（幂等）
         await this.ensureBrandDefaultModules(userId);
+        // KOS 员工加入自动领取任务的工作区 → 默认挂为全部未作废任务的目标（幂等）
+        if (roleKey === 'kos_operator') {
+          await this.ensureBrandDefaultTaskClaims(userId, brandId);
+        }
       }
     }
   }
@@ -556,6 +606,12 @@ export class UserService {
         // 批量导入同样适用工作区默认菜单（幂等补授权）
         if (brandRoles.length) {
           await this.ensureBrandDefaultModules(userId);
+        }
+        // KOS 员工在自动领取任务的工作区 → 默认挂为全部未作废任务的目标（幂等，覆盖「先入区后绑矩阵号」）
+        for (const r of brandRoles) {
+          if (r.roleKey === 'kos_operator') {
+            await this.ensureBrandDefaultTaskClaims(userId, r.brandId);
+          }
         }
 
         // KOS 矩阵账号绑定（1:1）

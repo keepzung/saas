@@ -123,9 +123,11 @@ const pkgBadge = computed(() => dispatched.value.length || 0);
 const statusLabel = (s) => ({ active: '进行中', expired: '已截止', voided: '已作废' }[s] ?? s);
 const platformLabel = (p) => ({ xhs: '小红书', douyin: '抖音' }[p] ?? p);
 const fmt = (s) => (s ? new Date(s).toLocaleDateString('zh-CN').replaceAll('/', '-') : '-');
+// 东风奕境（7）：已截止的历史任务也展示并允许领取（产出不计入任务期完成度）
+const canClaimHistory = computed(() => brandId.value === 7);
 
 const goCreate = (t) => {
-  if (t.effective_status !== 'active') return;
+  if (t.effective_status !== 'active' && !canClaimHistory.value) return;
   router.push({ path: '/m/aigc/create', query: { taskId: t.id } });
 };
 
@@ -179,12 +181,13 @@ onMounted(async () => {
   try {
     // KOS 员工：优先「我的任务」（按绑定矩阵账号过滤）
     const mine = await getMyMobileTasks({ brandId: brandId.value }).catch(() => null);
+    const keepVisible = (x) => x.effective_status === 'active' || canClaimHistory.value;
     if (mine?.scoped) {
       myAccount.value = mine.my_account;
-      list.value = (mine.list ?? []).filter((x) => x.effective_status === 'active');
+      list.value = (mine.list ?? []).filter(keepVisible);
     } else {
       const res = await getContentTasks({ brandId: brandId.value, page: 1, page_size: 20 });
-      list.value = (res?.list ?? []).filter((x) => x.effective_status === 'active');
+      list.value = (res?.list ?? []).filter(keepVisible);
     }
   } finally {
     loading.value = false;

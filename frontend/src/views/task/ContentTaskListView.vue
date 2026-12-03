@@ -56,7 +56,7 @@
                 <a-button size="small" @click="exportTask(t)">导出数据</a-button>
               </template>
               <a-button
-                v-else-if="t.effective_status === 'active'"
+                v-else-if="t.effective_status === 'active' || canClaimHistory"
                 type="primary"
                 size="small"
                 @click="goClaim(t)"
@@ -136,6 +136,8 @@ const viewMode = ref('card');
 
 // 员工（SALES）只读视角：仅看指派给自己的任务，不出现管理操作
 const isEmployee = computed(() => auth.user?.role === 'SALES');
+// 东风奕境（7）：新账号默认领取存量任务，已截止的历史任务也允许领取（产出不计入任务期完成度）
+const canClaimHistory = computed(() => brandId.value === 7);
 const scopedInfo = ref({ scoped: false, unbound: false });
 
 const columns = [
