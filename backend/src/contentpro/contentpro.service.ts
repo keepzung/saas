@@ -2103,7 +2103,7 @@ export class ContentproService {
     };
   }
 
-  /** 修改任务（仅任务信息；派发对象与状态不可改；作废任务拒改） */
+  /** 修改任务（任务信息 + 追加派发对象；派发对象只加不减、状态不可改；作废任务拒改） */
   async updateContentTask(brandId: number, id: number, dto: {
     name?: string;
     startTime?: string;
@@ -2116,6 +2116,8 @@ export class ContentproService {
     exampleLink?: string;
     instructions?: string;
     reward?: string;
+    appendUserIds?: number[];
+    appendAccountIds?: number[];
   }, role?: string) {
     if (role && !['ADMIN', 'MANAGER'].includes(role)) {
       throw new ForbiddenException('仅管理员可修改任务');
@@ -2151,7 +2153,38 @@ export class ContentproService {
     if (dto.reward !== undefined) data.reward = dto.reward || null;
 
     await this.prisma.contentTask.update({ where: { id }, data });
-    return { id, updated: true };
+
+    // 追加派发对象（只加不减）：校验属于本工作区，无效项静默忽略（与创建口径一致）
+    let appended = 0;
+    if (dto.appendUserIds?.length) {
+      const ids = [...new Set(dto.appendUserIds.map(Number).filter(Boolean))];
+      const valid = await this.prisma.user.findMany({
+        where: { id: { in: ids }, brandMembers: { some: { brandId } } },
+        select: { id: true },
+      });
+      if (valid.length) {
+        const r = await this.prisma.contentTaskTarget.createMany({
+          data: valid.map((u) => ({ taskId: id, userId: u.id })),
+          skipDuplicates: true,
+        });
+        appended += r.count;
+      }
+    }
+    if (dto.appendAccountIds?.length) {
+      const ids = [...new Set(dto.appendAccountIds.map(Number).filter(Boolean))];
+      const valid = await this.prisma.kosAccount.findMany({
+        where: { id: { in: ids }, brandId },
+        select: { id: true },
+      });
+      if (valid.length) {
+        const r = await this.prisma.contentTaskTarget.createMany({
+          data: valid.map((a) => ({ taskId: id, accountId: a.id })),
+          skipDuplicates: true,
+        });
+        appended += r.count;
+      }
+    }
+    return { id, updated: true, appended };
   }
 
   async voidContentTask(brandId: number, id: number, role?: string) {

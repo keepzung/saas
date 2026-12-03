@@ -1,5 +1,5 @@
 <template>
-  <PageWrapper :title="editId ? '修改任务' : '新建任务'" :subtitle="editId ? '修改任务信息（派发对象创建后不可更改）；保存后完成度将按新口径重新计算。' : '创建各种类型的任务并下发给不同区域账号，销售终端会收到实时的任务推送。'">
+  <PageWrapper :title="editId ? '修改任务' : '新建任务'" :subtitle="editId ? '修改任务信息；派发对象只可追加不可移除，追加后立即计入完成度考核。' : '创建各种类型的任务并下发给不同区域账号，销售终端会收到实时的任务推送。'">
     <template #extra>
       <a-space>
         <a-button @click="$router.push('/kox_task/content-task/task-list')">取消</a-button>
@@ -8,7 +8,7 @@
     </template>
 
     <div class="ct-body">
-      <a-alert v-if="editId" type="info" show-icon style="margin-bottom: 14px" message="编辑模式：派发对象（矩阵号/员工）创建后不可修改；时间与话题的变更会影响完成度重新计算。" />
+      <a-alert v-if="editId" type="info" show-icon style="margin-bottom: 14px" message="编辑模式：派发对象（矩阵号/员工）只可追加、不可移除；追加后新对象立即计入完成度分母；时间与话题的变更也会影响完成度重新计算。" />
       <div class="sec">
         <div class="sec-title"><span class="bar" /> 任务基本信息</div>
         <div class="form-row">
@@ -65,6 +65,45 @@
             <span class="form-label">预估参与：</span>
             <span v-if="form.scopeType === 'users'" class="estimate">{{ form.userIds.length }} 名员工将参与该任务</span>
             <span v-else class="estimate">{{ previewCount }} 个账号将参与该任务</span>
+          </div>
+        </template>
+        <template v-else>
+          <div class="form-row">
+            <span class="form-label">当前派发对象：</span>
+            <span class="estimate">矩阵号 {{ editTargetCount.accounts }} 个 · 员工 {{ editTargetCount.users }} 名</span>
+            <span class="form-hint">（历史派发不可移除）</span>
+          </div>
+          <div class="form-row top">
+            <span class="form-label">追加员工：</span>
+            <div>
+              <a-select
+                v-model:value="form.appendUserIds"
+                mode="multiple"
+                show-search
+                allow-clear
+                style="width: 420px"
+                placeholder="按姓名 / 手机号搜索（不选则不追加）"
+                :options="candidateOptions"
+                :filter-option="filterCandidate"
+              />
+              <div class="form-hint" style="margin-top: 6px">新加入的 KOS 员工追加后立即计入完成度考核，其任务期产出计完成数</div>
+            </div>
+          </div>
+          <div class="form-row top">
+            <span class="form-label">追加矩阵号：</span>
+            <div>
+              <a-select
+                v-model:value="form.appendAccountIds"
+                mode="multiple"
+                show-search
+                allow-clear
+                style="width: 420px"
+                placeholder="按昵称搜索（不选则不追加）"
+                :options="accountOptions"
+                :filter-option="filterAccount"
+              />
+              <div class="form-hint" style="margin-top: 6px">新导入的矩阵号追加后同样计入完成度考核</div>
+            </div>
           </div>
         </template>
       </div>
@@ -201,12 +240,16 @@ const form = ref({
   exampleLink: '',
   instructions: '',
   reward: '',
+  // 编辑模式：追加派发对象（只加不减）
+  appendUserIds: [],
+  appendAccountIds: [],
 });
 
 const regionOptions = ref([]);
 const accounts = ref([]);
 const candidates = ref([]);
 const submitting = ref(false);
+const editTargetCount = ref({ accounts: 0, users: 0 });
 
 const candidateOptions = computed(() =>
   candidates.value.map((c) => ({ label: `${c.name}（${c.phone}）`, value: c.id })),
@@ -215,6 +258,18 @@ const filterCandidate = (input, option) => {
   const c = candidates.value.find((x) => x.id === option.value);
   if (!c) return false;
   return c.name.includes(input.trim()) || c.phone.includes(input.trim());
+};
+const accountOptions = computed(() =>
+  accounts.value.map((a) => ({
+    label: a.region_name ? `${a.nickname}（${a.region_name}）` : a.nickname,
+    value: a.id,
+  })),
+);
+const filterAccount = (input, option) => {
+  const a = accounts.value.find((x) => x.id === option.value);
+  if (!a) return false;
+  const kw = input.trim();
+  return a.nickname?.includes(kw) || a.region_name?.includes(kw);
 };
 const onScopeChange = () => {
   if (form.value.scopeType !== 'users') form.value.userIds = [];
@@ -316,8 +371,16 @@ const submit = async () => {
       reward: form.value.reward || undefined,
     };
     if (editId.value) {
-      await updateContentTask(editId.value, infoPayload, { brandId: brandId.value });
-      message.success('任务已更新');
+      const res = await updateContentTask(
+        editId.value,
+        {
+          ...infoPayload,
+          appendUserIds: form.value.appendUserIds?.length ? form.value.appendUserIds : undefined,
+          appendAccountIds: form.value.appendAccountIds?.length ? form.value.appendAccountIds : undefined,
+        },
+        { brandId: brandId.value },
+      );
+      message.success(res?.appended ? `任务已更新，新增派发对象 ${res.appended} 个` : '任务已更新');
     } else {
       const res = await createContentTask(
         {
@@ -356,6 +419,7 @@ const loadForEdit = async () => {
     form.value.instructions = t?.instructions ?? '';
     form.value.reward = t?.reward ?? '';
     form.value.platforms = [t?.platform ?? 'xhs'];
+    editTargetCount.value = { accounts: t?.accounts?.length ?? 0, users: t?.users?.length ?? 0 };
   } catch (e) {
     message.error('任务加载失败');
     router.push('/kox_task/content-task/task-list');

@@ -247,7 +247,7 @@ export class ContentTaskDto {
   @IsOptional() @IsInt() requireMinImages?: number | null;
 }
 
-/** 任务修改（派发对象与状态不可改） */
+/** 任务修改（派发对象只可追加不可移除） */
 export class UpdateContentTaskDto {
   @IsOptional() @IsString() @MaxLength(80) name?: string;
   @IsOptional() @IsString() startTime?: string;
@@ -260,6 +260,10 @@ export class UpdateContentTaskDto {
   @IsOptional() @IsString() exampleLink?: string;
   @IsOptional() @IsString() instructions?: string;
   @IsOptional() @IsString() reward?: string;
+  /** 追加派发对象（只加不减）：员工 userId（须为本工作区成员，无效项静默忽略） */
+  @IsOptional() appendUserIds?: number[];
+  /** 追加派发对象（只加不减）：矩阵号 id（须属本工作区，无效项静默忽略） */
+  @IsOptional() appendAccountIds?: number[];
 }
 
 // ─── 配图打包下载 ────────────────────────────────────────────────────
