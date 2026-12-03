@@ -538,6 +538,121 @@ await backToList();
   }
   console.log('[2] 商业内容管理页 OK');
 
+  // ── --stat-direct：按日口径走「直达入口」拉合计行+逐笔记行 ──
+  // 2026-12-03 背景：子账户列表跳转路径被平台风控连续拦截（未进入商业内容管理），
+  // 而本直达入口畅通；两条路调的是同一个 creative_center/noteList 接口，
+  // 仅 noteDataStartTime/noteDataEndTime 参数不同（按日 vs 累计）。
+  // 因此这里复用直达 popup，按 --stat-daily 同参数同口径拉数、同表落库，绕开导航风控。
+  if (process.argv.includes('--stat-direct')) {
+    const sIdx = process.argv.indexOf('--start');
+    const eIdx = process.argv.indexOf('--end');
+    const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+    const dEnd = eIdx > -1 ? process.argv[eIdx + 1] : new Date(new Date(`${todayStr}T00:00:00Z`).getTime() - 86400000 + 8 * 3600000).toISOString().slice(0, 10);
+    const dStart = sIdx > -1 ? process.argv[sIdx + 1] : dEnd;
+    const days = [];
+    for (let d = dStart, g = 0; d <= dEnd && g++ < 60; d = new Date(new Date(`${d}T00:00:00Z`).getTime() + 86400000 + 8 * 3600000).toISOString().slice(0, 10)) days.push(d);
+    const PUB_DAYS = Number(process.env.PUB_WINDOW_DAYS || 35);
+    const pStart = new Date(new Date(`${todayStr}T00:00:00Z`).getTime() - PUB_DAYS * 86400000 + 8 * 3600000).toISOString().slice(0, 10);
+    console.log(`[stat-direct] 直达路径 ${dStart} ~ ${dEnd}（${days.length} 天）；发布窗口 ${pStart} ~ ${todayStr}；vseller=${vseller}`);
+    const F2 = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n) : 0; };
+    const parsePub2 = (s) => { if (!s) return null; const d = new Date(String(s).replace(' ', 'T') + '+08:00'); return Number.isNaN(d.getTime()) ? null : d; };
+    const dayCall = (day, pageNum) =>
+      popup.evaluate(async ({ vseller, day, pageNum, pageSize, pubStart, pubEnd }) => {
+        const res = await fetch('https://ad.xiaohongshu.com/api/leona/creative_center/noteList', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            brandUserId: vseller,
+            reportBrandUserId: vseller,
+            noteContentTypeList: [], noteType: 0, spuIdList: [], tagIdList: [], recIdList: [],
+            noteDataStartTime: day, noteDataEndTime: day,
+            notePublishTimeStart: pubStart, notePublishTimeEnd: pubEnd,
+            fansNumAccumLower: null, fansNumAccumUpper: null, ownOrderNote: false,
+            staffLabelList: [], staffCountry: [], staffProvince: [], staffCity: [],
+            pageNum, pageSize, sortDirect: '', sortColumn: '', noteCustomType: 0,
+          }),
+        });
+        const j = await res.json().catch(() => null);
+        const d = j?.data ?? {};
+        return {
+          stat: d.noteStatData ?? null,
+          total: d.total ?? 0,
+          totalPage: d.totalPage ?? 0,
+          rows: (d.noteList ?? []).map((n) => ({
+            noteId: String(n.noteId ?? ''),
+            authorName: n.authorName ?? '',
+            publishTime: n.notePublishTime ?? '',
+            isRtb: n.isRtbAdver === 1,
+            nd: n.noteData ?? null,
+          })),
+        };
+      }, { vseller, day, pageNum, pageSize: 100, pubStart: pStart, pubEnd: todayStr }).catch(() => null);
+
+    const todayCst = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    let okDays = 0;
+    let skippedDays = 0;
+    for (const day of days) {
+      const dayDate = new Date(`${day}T00:00:00+08:00`);
+      const existed = await prisma.koxContentStatDaily
+        .findUnique({ where: { brandId_day_vSellerId: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller } }, select: { impNum: true, noteNum: true } })
+        .catch(() => null);
+      const hasRealData = existed && (Number(existed.impNum) > 0 || Number(existed.noteNum) > 0);
+      if (hasRealData && day !== todayCst && !process.env.STAT_FORCE) { skippedDays += 1; continue; }
+      let stat = null;
+      const noteUpserts = [];
+      let totalPages = 1;
+      let emptyPages = 0;
+      for (let page = 1; page <= totalPages && page <= 100; page++) {
+        const r = await dayCall(day, page);
+        if (!r) { console.log(`[stat-direct ${day}] p${page} 无响应`); break; }
+        if (r.stat) stat = r.stat;
+        totalPages = r.totalPage || 1;
+        for (const row of r.rows) {
+          if (!row.noteId || !row.nd) continue;
+          noteUpserts.push({
+            brandId: BRAND_ID,
+            noteId: row.noteId,
+            day: dayDate,
+            impNum: F2(row.nd.impNum), readFeedNum: F2(row.nd.readFeedNum),
+            engageCnt: F2(row.nd.engageCnt), followCnt: F2(row.nd.followCnt),
+            authorName: row.authorName || null,
+            vSellerId: vseller,
+            notePublishTime: parsePub2(row.publishTime),
+            isRtbAdver: row.isRtb,
+          });
+        }
+        if (!r.rows.length) { emptyPages += 1; if (emptyPages >= 2) break; } else { emptyPages = 0; }
+        if (totalPages <= 1) break;
+        await sleep(400);
+      }
+      if (stat) {
+        await prisma.koxContentStatDaily.upsert({
+          where: { brandId_day_vSellerId: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller } },
+          update: { impNum: F2(stat.impNum), readFeedNum: F2(stat.readFeedNum), engageCnt: F2(stat.engageCnt), followCnt: F2(stat.followCnt), noteNum: F2(stat.noteNum), ziranImpCnt: F2(stat.ziranImpCnt), ziranReadCnt: F2(stat.ziranReadCnt), tuiguangImpCnt: F2(stat.tuiguangImpCnt), tuiguangReadCnt: F2(stat.tuiguangReadCnt), vSellerName: TARGET },
+          create: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller, vSellerName: TARGET, impNum: F2(stat.impNum), readFeedNum: F2(stat.readFeedNum), engageCnt: F2(stat.engageCnt), followCnt: F2(stat.followCnt), noteNum: F2(stat.noteNum), ziranImpCnt: F2(stat.ziranImpCnt), ziranReadCnt: F2(stat.ziranReadCnt), tuiguangImpCnt: F2(stat.tuiguangImpCnt), tuiguangReadCnt: F2(stat.tuiguangReadCnt) },
+        });
+      }
+      if (!stat && !noteUpserts.length) { console.log(`[stat-direct ${day}] 无数据`); continue; }
+      for (const r of noteUpserts) {
+        await prisma.koxContentNoteDaily.upsert({
+          where: { brandId_noteId_day: { brandId: r.brandId, noteId: r.noteId, day: r.day } },
+          update: { impNum: r.impNum, readFeedNum: r.readFeedNum, engageCnt: r.engageCnt, followCnt: r.followCnt, authorName: r.authorName, vSellerId: r.vSellerId, notePublishTime: r.notePublishTime, isRtbAdver: r.isRtbAdver },
+          create: r,
+        });
+      }
+      okDays += 1;
+      console.log(`[stat-direct ${day}] 合计=${stat ? `${F2(stat.noteNum)}篇/${F2(stat.impNum)}曝光` : '无'} 逐笔=${noteUpserts.length}行`);
+    }
+    await prisma.sparkSyncLog.create({
+      data: { brandId: 6, syncType: 'content_stat_daily', statDate: dEnd, fetched: okDays, upserted: okDays, message: `stat-direct(直达路径绕风控) ok ${okDays}/${days.length} days, skip ${skippedDays}, vseller=${vseller}` },
+    });
+    console.log(`[stat-direct] 完成：${okDays}/${days.length} 天落库，跳过已存在 ${skippedDays} 天`);
+    await browser.close();
+    await prisma.$disconnect();
+    process.exit(0);
+  }
+
   // PROBE_WINDOW=1：验证 noteData 窗口语义（窗口值 vs 累计值），输出结论后退出
   if (process.env.PROBE_WINDOW === '1') {
     const probeCall = async (ds, de) =>
