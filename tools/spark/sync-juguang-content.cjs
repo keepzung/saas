@@ -48,6 +48,36 @@ let classifyNote = null;
 const PAGE_SIZE = Number(process.env.JG_PAGE_SIZE || 100);
 const MAX_PAGES = Number(process.env.JG_MAX_PAGES || 600);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 清理聚光/合作平台全屏公告或引导弹窗（如 2026-12-03 00:59 弹出的「新版 KOS 焕新升级」公告遮罩会拦截左侧菜单点击）
+const dismissAdModals = async (pg) => {
+  const labels = ['已读', '我知道了', '知道了', '暂时忽略', '不再提示'];
+  for (let round = 0; round < 4; round++) {
+    let closed = false;
+    for (const label of labels) {
+      const btn = pg.getByText(label, { exact: true }).locator('visible=true').first();
+      if (await btn.count().catch(() => 0)) {
+        await btn.click({ timeout: 3000 }).catch(() => {});
+        console.log(`[modal] 点击公告弹窗按钮: ${label}`);
+        await sleep(800);
+        closed = true;
+        break;
+      }
+    }
+    if (!closed) {
+      const xBtn = pg.locator('.d-modal-close, .ant-modal-close, [class*=modal] [class*=close], [role=dialog] [aria-label*="close" i]').locator('visible=true').first();
+      if (await xBtn.count().catch(() => 0)) {
+        await xBtn.click({ timeout: 3000 }).catch(() => {});
+        console.log('[modal] 点击弹窗关闭图标');
+        await sleep(800);
+        closed = true;
+      }
+    }
+    if (!closed) break;
+  }
+  await pg.evaluate(() => {
+    document.querySelectorAll('.dm-tour-guide-mark, [class*=tour-guide], [class*=tour-mask], [class*=notice-bar]').forEach((e) => e.remove());
+  }).catch(() => {});
+};
 
 (async () => {
   const prisma = new PrismaClient();
@@ -263,8 +293,10 @@ await backToList();
       for (let mg = 1; mg <= 2 && !onManage; mg++) {
         await popup2.goto(`https://ad.xiaohongshu.com/microapp/creativity/inspire?vSellerId=${vseller}`, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
         await sleep(7000);
+        await dismissAdModals(popup2);
         await popup2.locator('text=创意管理').first().click({ timeout: 6000 }).catch(() => {});
         await sleep(2000);
+        await dismissAdModals(popup2);
         await popup2.locator('text=商业内容管理').first().click({ timeout: 6000 }).catch(() => {});
         await sleep(8000);
         onManage = await popup2.evaluate(() => /商业内容管理/.test(document.body.innerText || '')).catch(() => false);
@@ -521,8 +553,10 @@ await backToList();
       .goto(`https://ad.xiaohongshu.com/microapp/creativity/inspire?vSellerId=${vseller}`, { waitUntil: 'domcontentloaded', timeout: 45000 })
       .catch(() => {});
     await sleep(8000);
+    await dismissAdModals(popup);
     await popup.locator('text=创意管理').first().click({ timeout: 6000 }).catch(() => {});
     await sleep(2000);
+    await dismissAdModals(popup);
     await popup.locator('text=商业内容管理').first().click({ timeout: 6000 }).catch(() => {});
     await sleep(9000);
     onManage = await popup
