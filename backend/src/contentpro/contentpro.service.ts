@@ -1578,6 +1578,11 @@ export class ContentproService {
   }
 
   // ─── 内容创作任务（任务分发）───────────────────────────────────────
+  /** 开放领取的工作区：SALES 员工可见并领取该工作区全部未作废任务（含已截止的历史任务），
+   *  不受派发对象限制、不写 ContentTaskTarget —— 任务完成度口径完全不变。
+   *  背景：派发对象创建后不可修改，新建 KOS 在原机制下看不到存量任务 */
+  private static readonly TASK_OPEN_CLAIM_BRANDS = new Set([7]);
+
   /** 任务有效状态：voided > expired(已截止) > active */
   private effectiveStatus(t: { status: string; endTime: Date }) {
     if (t.status === 'voided') return 'voided';
@@ -1612,21 +1617,24 @@ export class ContentproService {
     if (query.hideVoided !== '0') where.status = { not: 'voided' };
     if (query.status === 'voided') where.status = 'voided';
 
-    // 员工（SALES）只看到派给自己的任务：指派给我的(userId) ∪ 指派给我绑定矩阵号的(accountId)
+    // 员工（SALES）只看到派给自己的任务：指派给我的(userId) ∪ 指派给我绑定矩阵号的(accountId)。
+    // 开放领取的工作区（如东风奕境）例外：不过滤派发对象，新账号直接可见全部未作废任务
     let scoped = false;
     let unbound = false;
     if (user?.role === 'SALES') {
       scoped = true;
-      const kos = await this.prisma.kosAccount.findFirst({
-        where: { brandId: query.brandId, userId: user.id },
-        select: { id: true },
-      });
-      const myTargets = await this.prisma.contentTaskTarget.findMany({
-        where: { OR: [...(kos ? [{ accountId: kos.id }] : []), { userId: user.id }] },
-        select: { taskId: true },
-      });
-      unbound = !kos;
-      where.id = { in: [...new Set(myTargets.map((t) => t.taskId))] };
+      if (!ContentproService.TASK_OPEN_CLAIM_BRANDS.has(query.brandId)) {
+        const kos = await this.prisma.kosAccount.findFirst({
+          where: { brandId: query.brandId, userId: user.id },
+          select: { id: true },
+        });
+        const myTargets = await this.prisma.contentTaskTarget.findMany({
+          where: { OR: [...(kos ? [{ accountId: kos.id }] : []), { userId: user.id }] },
+          select: { taskId: true },
+        });
+        unbound = !kos;
+        where.id = { in: [...new Set(myTargets.map((t) => t.taskId))] };
+      }
     }
 
     const [total, rows] = await Promise.all([
@@ -1671,6 +1679,7 @@ export class ContentproService {
    * 管理员（未绑定）保持 scoped=false，前端回退全量列表便于管理者预览。
    */
   async mobileMyTasks(brandId: number, userId: number, query: { page?: string; page_size?: string }, role?: string) {
+    const openClaim = ContentproService.TASK_OPEN_CLAIM_BRANDS.has(brandId);
     const kos = await this.prisma.kosAccount.findFirst({
       where: { brandId, userId },
       select: { id: true, nickname: true, storeName: true, accountTag: true },
@@ -1680,24 +1689,30 @@ export class ContentproService {
       select: { taskId: true },
     });
     if (!kos && !myUserTargets.length) {
-      if (role === 'SALES') {
+      if (role === 'SALES' && !openClaim) {
         return { scoped: true, unbound: true, my_account: null, list: [], total: 0, page: 1, page_size: 0 };
       }
-      return { scoped: false, my_account: null, list: [], total: 0, page: 1, page_size: 0 };
+      if (role !== 'SALES') {
+        return { scoped: false, my_account: null, list: [], total: 0, page: 1, page_size: 0 };
+      }
+      // 开放领取的工作区：无绑定无指派的 KOS 也继续，走下方全量任务（含历史已截止）
     }
 
     const page = Math.max(1, Number(query.page ?? 1) || 1);
     const pageSize = Math.min(50, Number(query.page_size ?? 20) || 20);
-    const targets = await this.prisma.contentTaskTarget.findMany({
-      where: { OR: [...(kos ? [{ accountId: kos.id }] : []), { userId }] },
-      select: { taskId: true },
-    });
+    const targets = openClaim
+      ? []
+      : await this.prisma.contentTaskTarget.findMany({
+          where: { OR: [...(kos ? [{ accountId: kos.id }] : []), { userId }] },
+          select: { taskId: true },
+        });
     const taskIds = [...new Set(targets.map((t) => t.taskId))];
+    // 开放领取的工作区 → 不过滤指派对象，展示全部未作废任务（与 PC 端 contentTasks 口径一致）
     const where: Prisma.ContentTaskWhereInput = {
       brandId,
-      id: { in: taskIds },
       status: { not: 'voided' },
     };
+    if (!openClaim) where.id = { in: taskIds };
     const [total, rows] = await Promise.all([
       this.prisma.contentTask.count({ where }),
       this.prisma.contentTask.findMany({

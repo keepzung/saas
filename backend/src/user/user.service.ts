@@ -310,23 +310,6 @@ export class UserService {
     });
   }
 
-  /** 自动领取任务的工作区：KOS 员工加入即挂为该工作区全部未作废任务（进行中 + 历史已截止）的目标。
-   *  背景：任务派发对象创建后不可修改，新账号在原机制下永远看不到存量任务 */
-  private static readonly BRAND_AUTO_CLAIM_TASKS = new Set([7]);
-
-  private async ensureBrandDefaultTaskClaims(userId: number, brandId: number) {
-    if (!UserService.BRAND_AUTO_CLAIM_TASKS.has(brandId)) return;
-    const tasks = await this.prisma.contentTask.findMany({
-      where: { brandId, status: { not: 'voided' } },
-      select: { id: true },
-    });
-    if (!tasks.length) return;
-    await this.prisma.contentTaskTarget.createMany({
-      data: tasks.map((t) => ({ taskId: t.id, userId })),
-      skipDuplicates: true,
-    });
-  }
-
   async createUser(operatorId: number, dto: CreateUserDto) {
     const operatorRole = await this.assertOperator(operatorId);
     if (operatorRole !== 'ADMIN' && dto.role === 'ADMIN') {
@@ -470,10 +453,6 @@ export class UserService {
         });
         // 新加入带默认菜单的工作区 → 自动补授权（幂等）
         await this.ensureBrandDefaultModules(userId);
-        // KOS 员工加入自动领取任务的工作区 → 默认挂为全部未作废任务的目标（幂等）
-        if (roleKey === 'kos_operator') {
-          await this.ensureBrandDefaultTaskClaims(userId, brandId);
-        }
       }
     }
   }
@@ -606,12 +585,6 @@ export class UserService {
         // 批量导入同样适用工作区默认菜单（幂等补授权）
         if (brandRoles.length) {
           await this.ensureBrandDefaultModules(userId);
-        }
-        // KOS 员工在自动领取任务的工作区 → 默认挂为全部未作废任务的目标（幂等，覆盖「先入区后绑矩阵号」）
-        for (const r of brandRoles) {
-          if (r.roleKey === 'kos_operator') {
-            await this.ensureBrandDefaultTaskClaims(userId, r.brandId);
-          }
         }
 
         // KOS 矩阵账号绑定（1:1）
