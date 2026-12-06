@@ -608,70 +608,49 @@ await backToList();
       return [(await si.inputValue().catch(() => '')), (await ei.inputValue().catch(() => ''))];
     };
     const F3 = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n) : 0; };
+    // 预设下拉：全部/昨天/近7天/近30天/近90天/自定义（12-06 实测）
+    let curPreset = '近7天';
+    const openPresetAndPick = async (label) => {
+      for (const t of [curPreset, '近7天', '昨天', '近30天', '自定义', '全部']) {
+        const el = popup.getByText(t, { exact: true }).first();
+        if ((await el.count().catch(() => 0)) && (await el.isVisible().catch(() => false))) {
+          await el.click({ timeout: 3000 }).catch(() => {});
+          break;
+        }
+      }
+      await sleep(1100);
+      const pops = popup.locator('.d-popover');
+      const n = await pops.count().catch(() => 0);
+      for (let i = 0; i < n; i++) {
+        const p = pops.nth(i);
+        if (!(await p.isVisible().catch(() => false))) continue;
+        const opt = p.getByText(label, { exact: true }).first();
+        if (await opt.count().catch(() => 0)) {
+          await opt.click({ timeout: 3000 }).catch(() => {});
+          curPreset = label;
+          return true;
+        }
+      }
+      return false;
+    };
+    const yesterdayCst = new Date(Date.now() - 86400000 + 8 * 3600_000).toISOString().slice(0, 10);
     let okDays = 0;
     for (const day of days) {
       lastResp = null;
-      const apiPosts = [];
-      const tmpListen = (res) => { if (/ad\.xiaohongshu\.com\/(api|edith)\//.test(res.url()) && res.request().method() === 'POST') apiPosts.push({ u: res.url().replace('https://ad.xiaohongshu.com', '').slice(0, 70), s: res.status() }); };
-      popup.on('response', tmpListen);
-      const idxs = await popup.evaluate(() => {
-        const els = [...document.querySelectorAll('input')];
-        return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
-      }).catch(() => []);
-      if (idxs.length < 2) { console.log(`[ui-stat ${day}] 未找到可见日期输入对（idx=${idxs}）`); popup.off('response', tmpListen); break; }
-      const ctx = await popup.evaluate((allIdx) => {
-        const els = [...document.querySelectorAll('input')];
-        return allIdx.map((i) => {
-          const e = els[i];
-          let anc = e.parentElement, chain = [];
-          for (let k = 0; k < 6 && anc; k++) { chain.push(String(anc.className).slice(0, 30)); anc = anc.parentElement; }
-          const r = e.getBoundingClientRect();
-          return { i, v: e.value, ro: e.readOnly, top: Math.round(r.top), left: Math.round(r.left), chain: chain.filter(Boolean).join(' > ').slice(0, 120) };
-        });
-      }, idxs).catch(() => []);
-      const zdy = await popup.evaluate(() => [...document.querySelectorAll('span,button,div')].filter((e) => (e.textContent || '').trim() === '自定义' && !!(e.offsetWidth)).map((e) => ({ tag: e.tagName, cls: String(e.className).slice(0, 40) }))).catch(() => []);
-      const dcomp = await popup.evaluate(() => {
-        const el = document.querySelector('.d-daterangepicker-wrapper') || document.querySelector('[class*=d-daterangepicker]');
-        if (!el) return { err: 'no wrapper' };
-        const vue2 = !!el.__vue__;
-        const vue3 = el.__vueParentComponent ? Object.keys(el.__vueParentComponent.ctx || el.__vueParentComponent.exposed || {}).slice(0, 30) : null;
-        const panels = [...document.querySelectorAll('[class*=panel], [class*=dropdown], [class*=calendar], [class*=picker]')].filter((e) => !!(e.offsetWidth)).map((e) => ({ cls: String(e.className).slice(0, 50), txt: (e.textContent || '').replace(/\s+/g, ' ').slice(0, 80) })).slice(0, 8);
-        return { vue2, vue3, panels };
-      }).catch((e) => String(e).slice(0, 100));
-      console.log(`[ui-stat] 自定义元素: ${JSON.stringify(zdy)}\n[ui-stat] d-daterangepicker API: ${JSON.stringify(dcomp)}`);
-      const [valS, valE] = await setDateRange(popup.locator('input').nth(idxs[0]), popup.locator('input').nth(idxs[1]), day);
-      // ── 解剖：找到"近7天"预设触发器，真实点击展开，dump 弹层 ──
-      const q7 = popup.getByText('近7天', { exact: true }).first();
-      const q7n = await q7.count().catch(() => 0);
-      let popTxt = '未找到近7天';
-      if (q7n) {
-        const anc = await popup.evaluate(() => {
-          const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
-          const el = [...document.querySelectorAll('*')].find((e) => (e.textContent || '').trim() === '近7天' && vis(e) && e.getBoundingClientRect().top < 250);
-          if (!el) return null;
-          const chain = [];
-          let a = el;
-          for (let k = 0; k < 5 && a; k++) { chain.push(`${a.tagName}.${String(a.className).slice(0, 36)}`); a = a.parentElement; }
-          return chain.join(' < ');
-        }).catch(() => null);
-        console.log(`[ui-stat] 近7天祖先链: ${anc}`);
-        await q7.click({ timeout: 3000 }).catch(() => {});
-        await sleep(1200);
-        popTxt = await popup.evaluate(() => {
-          const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
-          const pops = [...document.querySelectorAll('.d-popover')].filter(vis);
-          return pops.map((p) => (p.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200)).filter(Boolean);
-        }).catch((e) => String(e).slice(0, 100));
+      const preset = day === yesterdayCst ? '昨天' : '自定义';
+      const picked = await openPresetAndPick(preset);
+      let typed = '-';
+      if (preset === '自定义') {
+        const idxs = await popup.evaluate(() => {
+          const els = [...document.querySelectorAll('input')];
+          return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
+        }).catch(() => []);
+        if (idxs.length >= 2) typed = (await setDateRange(popup.locator('input').nth(idxs[0]), popup.locator('input').nth(idxs[1]), day)).join('~');
       }
-      console.log(`[ui-stat] 弹层内容: ${JSON.stringify(popTxt)}`);
-      const qBtns = await popup.evaluate(() => [...document.querySelectorAll('button, [role=button], .ant-btn, a')].filter((e) => !!(e.offsetWidth || e.offsetHeight)).map((e) => (e.textContent || '').replace(/\s+/g, '').slice(0, 12)).filter(Boolean)).catch(() => []);
-      console.log(`[ui-stat ${day}] 输入S=(${valS}) E=(${valE}) 可见按钮=${JSON.stringify([...new Set(qBtns)])}`);
-      let clicked = false;
-      try { await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }); clicked = true; } catch { try { await popup.getByRole('button', { name: /搜\s*索/ }).first().click({ timeout: 3000 }); clicked = true; } catch {} }
+      await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
       for (let w = 0; w < 25 && !(lastResp && lastResp.day === day); w++) await sleep(1000);
       const got = lastResp && lastResp.day === day;
-      console.log(`[ui-stat ${day}] 点击=${clicked} 响应=${got ? `total=${lastResp.total}` : (lastResp ? `day错配=${lastResp.day}` : '无')} API波动=${JSON.stringify(apiPosts.slice(0, 8))}`);
-      popup.off('response', tmpListen);
+      console.log(`[ui-stat ${day}] 预设=${preset}(${picked}) 输入=${typed} 响应=${got ? `total=${lastResp.total}` : (lastResp ? `day错配=${lastResp.day}` : '无')}`);
       if (got && lastResp.stat) {
         const s = lastResp.stat;
         const dayDate = new Date(`${day}T00:00:00+08:00`);
