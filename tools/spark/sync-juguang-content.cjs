@@ -661,53 +661,95 @@ await backToList();
       return [(await si.inputValue().catch(() => '')), (await ei.inputValue().catch(() => ''))];
     };
     const F3 = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n) : 0; };
-    // 12-06 标定实锤：开始框打字可提交、结束框不收（保持默认=今天）→ 单日 = [D,今日] − [D+1,今日] 差分，今天的不完整数据相抵
-    const fireQ = async (startDay) => {
-      lastResp = null;
-      const idxs = await popup.evaluate(() => {
-        const els = [...document.querySelectorAll('input')];
-        return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
-      }).catch(() => []);
-      const starts = [...new Set([idxs[0], idxs.length >= 4 ? idxs[idxs.length - 2] : undefined].filter((x) => x !== undefined))];
-      if (!starts.length) return null;
-      for (const i of starts) {
+    // 12-06 DIAG 实证：顶栏「笔记数据范围」自定义+打字 → 核心指标卡即时显示单日真值（无网络请求，平台客户端直算）
+    // 恒等式验证：[12-04~12-06]=2,446,898 = 12-04(1,206,151)+12-05(1,240,747)；平台12-03改版重算历史口径（12-01新921,236 vs 旧628,821）
+    const num = (s) => Number(String(s ?? '').replace(/,/g, '')) || 0;
+    const readStrip = () => popup.evaluate(() => {
+      const els = [...document.querySelectorAll('div,section')].filter((e) => { const r = e.getBoundingClientRect(); return r.top >= 60 && r.bottom <= 360 && r.width > 400 && (e.innerText || '').length > 30; });
+      return els.sort((a, b) => (b.innerText || '').length - (a.innerText || '').length)[0]?.innerText.replace(/\s+/g, ' ').slice(0, 1200) ?? '';
+    }).catch(() => '');
+    const visDateIdxs = () => popup.evaluate(() => {
+      const els = [...document.querySelectorAll('input')];
+      return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
+    }).catch(() => []);
+    const typeInputs = async (indexes, val) => {
+      for (const i of indexes) {
         const inp = popup.locator('input').nth(i);
-        await inp.click({ timeout: 3000 }).catch(() => {});
-        await sleep(300);
+        await inp.click({ timeout: 2500 }).catch(() => {});
+        await sleep(250);
         await inp.press('ControlOrMeta+a').catch(() => {});
-        await inp.type(startDay).catch(() => {});
+        await inp.type(val).catch(() => {});
         await inp.press('Enter').catch(() => {});
         await sleep(500);
       }
+    };
+    // 顶栏预设切换（触发器=DOM最前；选项在弹层内取，避免与触发器同名混淆）
+    const pickPreset = async (label) => {
+      for (const t of ['自定义', '昨天', '近7天', '近30天', '全部']) {
+        const el = popup.getByText(t, { exact: true }).first();
+        if ((await el.count().catch(() => 0)) && (await el.isVisible().catch(() => false))) { await el.click({ timeout: 2500 }).catch(() => {}); break; }
+      }
+      await sleep(1100);
+      const pop = popup.locator('[class*=popover], [class*=dropdown]').filter({ hasText: '近7天' }).last();
+      await pop.getByText(label, { exact: true }).first().click({ timeout: 2500 }).catch(() => {});
+      await sleep(1000);
+    };
+    // 底栏差分查询（取 noteStatData 的自然/推广拆分——strip 若无对应卡再用）
+    const fireQ = async (startDay) => {
+      lastResp = null;
+      const idxs = await visDateIdxs();
+      const starts = [...new Set([idxs[0], idxs.length >= 4 ? idxs[idxs.length - 2] : undefined].filter((x) => x !== undefined))];
+      if (!starts.length) return null;
+      await typeInputs(starts, startDay);
       await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
       for (let w = 0; w < 25 && !(lastResp && lastResp.day === startDay); w++) await sleep(1000);
       return lastResp && lastResp.day === startDay ? lastResp : null;
     };
+    await pickPreset('自定义');
     let okDays = 0;
     for (const day of days) {
-      const a = await fireQ(day);
-      const nextDay = new Date(new Date(`${day}T00:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10);
-      const b = a ? await fireQ(nextDay) : null;
-      await popup.screenshot({ path: path.join(__dirname, 'state', `ui-stat-${day}.png`) }).catch(() => {});
-      if (!a || !b || !a.stat || !b.stat) {
-        console.log(`[ui-stat ${day}] 差分查询失败 A=${a ? `${a.day}~${a.endDay}` : '无'} B=${b ? `${b.day}~${b.endDay}` : '无'}`);
-        await sleep(1800);
-        continue;
+      const idxs = await visDateIdxs();
+      if (idxs.length < 2) { console.log(`[ui-stat ${day}] 无可见日期输入对(idx=${idxs})`); break; }
+      await typeInputs([idxs[0], idxs[1]], day);
+      let strip = ''; let prev = null;
+      for (let w = 0; w < 24; w++) { await sleep(700); strip = await readStrip(); if (strip && strip === prev && /曝光量/.test(strip)) break; prev = strip; }
+      const imp = num(strip.match(/曝光量\s*([\d,]+)/)?.[1]);
+      const read = num(strip.match(/阅读量\s*([\d,]+)/)?.[1]);
+      const engage = num(strip.match(/互动量\s*([\d,]+)/)?.[1]);
+      const follow = num(strip.match(/(?:涨粉|新增粉丝|新增关注|关注量)\s*([\d,]+)/)?.[1]);
+      const noteN = num(strip.match(/笔记数[^\d]{0,8}([\d,]+)/)?.[1]);
+      const zImp = num(strip.match(/自然曝光[^\d]{0,8}([\d,]+)/)?.[1]);
+      const zRead = num(strip.match(/自然阅读[^\d]{0,8}([\d,]+)/)?.[1]);
+      const tImp = num(strip.match(/(?:推广曝光|付费曝光)[^\d]{0,8}([\d,]+)/)?.[1]);
+      const tRead = num(strip.match(/(?:推广阅读|付费阅读)[^\d]{0,8}([\d,]+)/)?.[1]);
+      // 自然/推广不在卡片区时，用底栏 [D,今日]-[D+1,今日] 差分补
+      let zImpF = zImp, zReadF = zRead, tImpF = tImp, tReadF = tRead;
+      if (!zImpF && !tImpF) {
+        const nextDay = new Date(new Date(`${day}T00:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10);
+        const a = await fireQ(day);
+        const b = a ? await fireQ(nextDay) : null;
+        if (a?.stat && b?.stat) {
+          zImpF = F3(a.stat.ziranImpCnt) - F3(b.stat.ziranImpCnt);
+          zReadF = F3(a.stat.ziranReadCnt) - F3(b.stat.ziranReadCnt);
+          tImpF = F3(a.stat.tuiguangImpCnt) - F3(b.stat.tuiguangImpCnt);
+          tReadF = F3(a.stat.tuiguangReadCnt) - F3(b.stat.tuiguangReadCnt);
+        }
+        // 顶栏被底栏操作重置为打字值——下一轮循环会重打，无碍
       }
-      const sub = (k) => F3(a.stat[k]) - F3(b.stat[k]);
-      const s = { impNum: sub('impNum'), readFeedNum: sub('readFeedNum'), engageCnt: sub('engageCnt'), followCnt: sub('followCnt'), noteNum: sub('noteNum'), ziranImpCnt: sub('ziranImpCnt'), ziranReadCnt: sub('ziranReadCnt'), tuiguangImpCnt: sub('tuiguangImpCnt'), tuiguangReadCnt: sub('tuiguangReadCnt') };
-      console.log(`[ui-stat ${day}] A=${a.day}~${a.endDay} B=${b.day}~${b.endDay} 差分=${s.noteNum}篇/${s.impNum}曝光/${s.readFeedNum}阅读/${s.engageCnt}互动/${s.followCnt}关注 noteNum原始A=${F3(a.stat.noteNum)} B=${F3(b.stat.noteNum)}`);
+      await popup.screenshot({ path: path.join(__dirname, 'state', `ui-stat-${day}.png`) }).catch(() => {});
+      console.log(`[ui-stat ${day}] strip=${strip.slice(0, 300)}\n[ui-stat ${day}] 解析=${noteN}篇/${imp}曝光/${read}阅读/${engage}互动/${follow}关注 自然${zImpF}/${zReadF} 推广${tImpF}/${tReadF}`);
       if (process.env.UI_STAT_NOWRITE === '1') { console.log(`[ui-stat ${day}] NOWRITE 标定模式，不落库`); await sleep(1200); continue; }
+      if (!imp && !read) { console.log(`[ui-stat ${day}] strip 无有效数字，跳过落库`); await sleep(1500); continue; }
       const dayDate = new Date(`${day}T00:00:00+08:00`);
-      const vals = { ...s, vSellerName: TARGET };
+      const vals = { impNum: imp, readFeedNum: read, engageCnt: engage, followCnt: follow, noteNum: noteN, ziranImpCnt: zImpF, ziranReadCnt: zReadF, tuiguangImpCnt: tImpF, tuiguangReadCnt: tReadF, vSellerName: TARGET };
       await prisma.koxContentStatDaily.upsert({
         where: { brandId_day_vSellerId: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller } },
         update: vals,
         create: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller, ...vals },
       }).catch((e) => console.log(`[ui-stat ${day}] upsert失败: ${String(e).slice(0, 120)}`));
       okDays += 1;
-      console.log(`[ui-stat ${day}] 合计落库: ${s.noteNum}篇/${s.impNum}曝光/${s.readFeedNum}阅读/${s.engageCnt}互动/${s.followCnt}关注`);
-      await sleep(1800);
+      console.log(`[ui-stat ${day}] 合计落库: ${noteN}篇/${imp}曝光/${read}阅读/${engage}互动/${follow}关注`);
+      await sleep(1500);
     }
     await prisma.sparkSyncLog.create({
       data: { brandId: 6, syncType: 'content_stat_daily', statDate: dEnd, fetched: okDays, upserted: okDays, message: `ui-stat(UI驱动收割,绕平台签名) ok ${okDays}/${days.length} days` },
