@@ -647,6 +647,7 @@ await backToList();
         }).catch(() => []);
         if (idxs.length >= 2) typed = (await setDateRange(popup.locator('input').nth(idxs[0]), popup.locator('input').nth(idxs[1]), day)).join('~');
       }
+      await popup.screenshot({ path: path.join(__dirname, 'state', `ui-stat-${day}.png`) }).catch(() => {});
       await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
       for (let w = 0; w < 25 && !(lastResp && lastResp.day === day); w++) await sleep(1000);
       const got = lastResp && lastResp.day === day;
