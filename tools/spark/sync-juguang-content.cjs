@@ -572,7 +572,82 @@ await backToList();
   }
   console.log('[2] 商业内容管理页 OK');
 
-  // ── PROBE_SIGN=1：捕获页面真实 noteList 请求(头+体)，验证原样复放/改体复放是否过 406 ──
+  // ── PROBE_PATCH=1：双patch验证——劫持页面签名栈为我们的请求体签名(过406的关键实验) ──
+  if (process.env.PROBE_PATCH === '1') {
+    const testBody = {
+      brandUserId: vseller, reportBrandUserId: vseller,
+      noteContentTypeList: [], noteType: 0, spuIdList: [], tagIdList: [], recIdList: [],
+      noteDataStartTime: '2026-12-01', noteDataEndTime: '2026-12-01',
+      notePublishTimeStart: '2026-11-01', notePublishTimeEnd: '2026-12-06',
+      fansNumAccumLower: null, fansNumAccumUpper: null, ownOrderNote: false,
+      staffLabelList: [], staffCountry: [], staffProvince: [], staffCity: [],
+      pageNum: 1, pageSize: 10, sortDirect: '', sortColumn: '', noteCustomType: 0,
+    };
+    const results = [];
+    popup.on('response', async (res) => {
+      if (res.url().includes('creative_center/noteList')) {
+        const t = await res.text().catch(() => '');
+        let j = null; try { j = JSON.parse(t); } catch {}
+        results.push({ status: res.status(), code: j?.code, total: j?.data?.total ?? null, dateKey: j?.data?.dateKey ?? null, rows: j?.data?.noteList?.length ?? 0, reqBodyDay: (res.request().postData() || '').match(/noteDataStartTime":"(\d+-\d+-\d+)/)?.[1] ?? null });
+      }
+    });
+    await popup.context().addInitScript((arg) => {
+      const SUB = arg.subBody;
+      window.__pendingBody = null;
+      // 拦 _webmsxyw：bundle 后注入的全局，用 setter 陷阱包裹
+      let _xyw;
+      Object.defineProperty(window, '_webmsxyw', {
+        configurable: true,
+        get: () => _xyw,
+        set: (fn) => {
+          _xyw = function (url, data) {
+            if (String(url).includes('creative_center/noteList')) {
+              window.__pendingBody = SUB;
+              return fn.call(window, url, SUB);
+            }
+            return fn.call(window, url, data);
+          };
+        },
+      });
+      // 拦 fetch：出站时换体
+      const of_ = window.fetch;
+      window.fetch = function (input, init) {
+        try {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (url.includes('creative_center/noteList') && window.__pendingBody) {
+            if (init && typeof init === 'object' && 'body' in init) {
+              init = { ...init, body: window.__pendingBody };
+              window.__pendingBody = null;
+            }
+          }
+        } catch {}
+        return of_.apply(this, init !== undefined ? [input, init] : [input]);
+      };
+      // 拦 XHR：open 时挂标记，send 时换体
+      const oo_ = XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open = function (m, url) {
+        if (String(url).includes('creative_center/noteList') && window.__pendingBody) {
+          this.__swapBody = window.__pendingBody;
+          window.__pendingBody = null;
+        }
+        return oo_.apply(this, arguments);
+      };
+      const os_ = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function (body) {
+        if (this.__swapBody) { body = this.__swapBody; this.__swapBody = null; }
+        return os_.call(this, body);
+      };
+    }, { subBody: JSON.stringify(testBody) });
+    await popup.reload({ waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    await sleep(15000);
+    console.log(`[PROBE_PATCH] noteList 响应 ${results.length} 个:`);
+    for (const r of results) console.log(`  ${JSON.stringify(r)}`);
+    console.log(`[PROBE_PATCH] 判定: ${results.some((r) => r.status === 200 && r.total > 0 && r.reqBodyDay === '2026-12-01') ? '✅ 通了——页面签名栈可为我们的请求体签名' : '❌ 未通'}`);
+    await browser.close();
+    await prisma.$disconnect();
+    process.exit(0);
+  }
+
   if (process.env.PROBE_SIGN === '1') {
     let captured = null;
     popup.on('request', (req) => {
