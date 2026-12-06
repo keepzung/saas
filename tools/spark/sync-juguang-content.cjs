@@ -589,7 +589,8 @@ await backToList();
       try {
         const j = JSON.parse(await res.text());
         const reqDay = (res.request().postData() || '').match(/noteDataStartTime":"(\d{4}-\d{2}-\d{2})/)?.[1] ?? null;
-        lastResp = { day: reqDay, stat: j?.data?.noteStatData ?? null, total: j?.data?.total ?? 0, body: (res.request().postData() || '').replace(/"/g, "'").slice(0, 700) };
+        const endDay = (res.request().postData() || '').match(/noteDataEndTime":"(\d{4}-\d{2}-\d{2})/)?.[1] ?? null;
+        lastResp = { day: reqDay, endDay, stat: j?.data?.noteStatData ?? null, total: j?.data?.total ?? 0, body: (res.request().postData() || '').replace(/"/g, "'").slice(0, 700) };
       } catch {}
     });
     const setDateRange = async (si, ei, val) => {
@@ -608,40 +609,52 @@ await backToList();
       return [(await si.inputValue().catch(() => '')), (await ei.inputValue().catch(() => ''))];
     };
     const F3 = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n) : 0; };
-    // 12-06 实测：预设下拉点击不可靠，但下方筛选栏的日期输入对直接打字即可提交（无需先切预设）
-    let okDays = 0;
-    for (const day of days) {
+    // 12-06 标定实锤：开始框打字可提交、结束框不收（保持默认=今天）→ 单日 = [D,今日] − [D+1,今日] 差分，今天的不完整数据相抵
+    const fireQ = async (startDay) => {
       lastResp = null;
       const idxs = await popup.evaluate(() => {
         const els = [...document.querySelectorAll('input')];
         return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
       }).catch(() => []);
-      let typed = '-';
-      if (idxs.length >= 2) {
-        // 12-06 标定实锤：noteStatData 跟顶部「笔记数据范围」栏（默认近7天滑动窗），请求体 noteDataStartTime 跟下方表格栏——两栏都打字
-        const pairs = idxs.length >= 4 ? [[idxs[0], idxs[1]], [idxs[idxs.length - 2], idxs[idxs.length - 1]]] : [[idxs[0], idxs[1]]];
-        const tps = [];
-        for (const [a, b] of pairs) tps.push(await setDateRange(popup.locator('input').nth(a), popup.locator('input').nth(b), day));
-        typed = tps.map((p) => p.join('~')).join(' + ');
+      const starts = [...new Set([idxs[0], idxs.length >= 4 ? idxs[idxs.length - 2] : undefined].filter((x) => x !== undefined))];
+      if (!starts.length) return null;
+      for (const i of starts) {
+        const inp = popup.locator('input').nth(i);
+        await inp.click({ timeout: 3000 }).catch(() => {});
+        await sleep(300);
+        await inp.press('ControlOrMeta+a').catch(() => {});
+        await inp.type(startDay).catch(() => {});
+        await inp.press('Enter').catch(() => {});
+        await sleep(500);
       }
-      await popup.screenshot({ path: path.join(__dirname, 'state', `ui-stat-${day}.png`) }).catch(() => {});
       await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
-      for (let w = 0; w < 25 && !(lastResp && lastResp.day === day); w++) await sleep(1000);
-      const got = lastResp && lastResp.day === day;
-      console.log(`[ui-stat ${day}] 输入=${typed} 响应=${got ? `total=${lastResp.total}` : (lastResp ? `day错配=${lastResp.day}` : '无')} stat=${got && lastResp.stat ? JSON.stringify(lastResp.stat).slice(0, 900) : '-'}`);
-      if (process.env.UI_STAT_NOWRITE === '1') { console.log(`[ui-stat ${day}] NOWRITE 标定模式，不落库\n  请求体=${got ? lastResp.body : '-'}`); await sleep(1200); continue; }
-      if (got && lastResp.stat) {
-        const s = lastResp.stat;
-        const dayDate = new Date(`${day}T00:00:00+08:00`);
-        const vals = { impNum: F3(s.impNum), readFeedNum: F3(s.readFeedNum), engageCnt: F3(s.engageCnt), followCnt: F3(s.followCnt), noteNum: F3(s.noteNum), ziranImpCnt: F3(s.ziranImpCnt), ziranReadCnt: F3(s.ziranReadCnt), tuiguangImpCnt: F3(s.tuiguangImpCnt), tuiguangReadCnt: F3(s.tuiguangReadCnt), vSellerName: TARGET };
-        await prisma.koxContentStatDaily.upsert({
-          where: { brandId_day_vSellerId: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller } },
-          update: vals,
-          create: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller, ...vals },
-        }).catch((e) => console.log(`[ui-stat ${day}] upsert失败: ${String(e).slice(0, 120)}`));
-        okDays += 1;
-        console.log(`[ui-stat ${day}] 合计落库: ${vals.noteNum}篇/${vals.impNum}曝光/${vals.readFeedNum}阅读/${vals.engageCnt}互动/${vals.followCnt}关注`);
+      for (let w = 0; w < 25 && !(lastResp && lastResp.day === startDay); w++) await sleep(1000);
+      return lastResp && lastResp.day === startDay ? lastResp : null;
+    };
+    let okDays = 0;
+    for (const day of days) {
+      const a = await fireQ(day);
+      const nextDay = new Date(new Date(`${day}T00:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10);
+      const b = a ? await fireQ(nextDay) : null;
+      await popup.screenshot({ path: path.join(__dirname, 'state', `ui-stat-${day}.png`) }).catch(() => {});
+      if (!a || !b || !a.stat || !b.stat) {
+        console.log(`[ui-stat ${day}] 差分查询失败 A=${a ? `${a.day}~${a.endDay}` : '无'} B=${b ? `${b.day}~${b.endDay}` : '无'}`);
+        await sleep(1800);
+        continue;
       }
+      const sub = (k) => F3(a.stat[k]) - F3(b.stat[k]);
+      const s = { impNum: sub('impNum'), readFeedNum: sub('readFeedNum'), engageCnt: sub('engageCnt'), followCnt: sub('followCnt'), noteNum: sub('noteNum'), ziranImpCnt: sub('ziranImpCnt'), ziranReadCnt: sub('ziranReadCnt'), tuiguangImpCnt: sub('tuiguangImpCnt'), tuiguangReadCnt: sub('tuiguangReadCnt') };
+      console.log(`[ui-stat ${day}] A=${a.day}~${a.endDay} B=${b.day}~${b.endDay} 差分=${s.noteNum}篇/${s.impNum}曝光/${s.readFeedNum}阅读/${s.engageCnt}互动/${s.followCnt}关注 noteNum原始A=${F3(a.stat.noteNum)} B=${F3(b.stat.noteNum)}`);
+      if (process.env.UI_STAT_NOWRITE === '1') { console.log(`[ui-stat ${day}] NOWRITE 标定模式，不落库`); await sleep(1200); continue; }
+      const dayDate = new Date(`${day}T00:00:00+08:00`);
+      const vals = { ...s, vSellerName: TARGET };
+      await prisma.koxContentStatDaily.upsert({
+        where: { brandId_day_vSellerId: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller } },
+        update: vals,
+        create: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller, ...vals },
+      }).catch((e) => console.log(`[ui-stat ${day}] upsert失败: ${String(e).slice(0, 120)}`));
+      okDays += 1;
+      console.log(`[ui-stat ${day}] 合计落库: ${s.noteNum}篇/${s.impNum}曝光/${s.readFeedNum}阅读/${s.engageCnt}互动/${s.followCnt}关注`);
       await sleep(1800);
     }
     await prisma.sparkSyncLog.create({
