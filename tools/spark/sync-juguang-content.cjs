@@ -659,6 +659,17 @@ await backToList();
       if (d) console.log(`[PROBE_PATCH] 子frame诊断(${f.url().slice(0, 60)}): ${JSON.stringify(d)}`);
     }
     console.log(`[PROBE_PATCH] 判定: ${results.some((r) => r.status === 200 && r.total > 0 && r.reqBodyDay === '2026-12-01') ? '✅ 通了——页面签名栈可为我们的请求体签名' : '❌ 未通'}`);
+    // UI 能力盘点：日期筛选/查询按钮/分页器/页大小选项/表格行数
+    const ui = await popup.evaluate(() => {
+      const txt = document.body.innerText;
+      const sel = [...document.querySelectorAll('.ant-select-selection-item, [class*=select] [class*=selection-item]')].map((e) => (e.textContent || '').trim()).filter(Boolean).slice(0, 12);
+      const inputs = [...document.querySelectorAll('input')].map((e) => e.placeholder || e.value || '').filter(Boolean).slice(0, 10);
+      const pagText = (document.querySelector('[class*=pagination]')?.innerText || '').replace(/\s+/g, ' ');
+      const tableRows = document.querySelectorAll('[class*=table] tbody tr, .ant-table-tbody tr').length;
+      const dateWords = ['今日', '昨日', '近7天', '近30天', '自定义', '查询', '重置'].filter((w) => txt.includes(w));
+      return { sel, inputs, pagText: pagText.slice(0, 150), tableRows, dateWords };
+    }).catch((e) => ({ err: String(e).slice(0, 150) }));
+    console.log(`[PROBE_PATCH] UI盘点: ${JSON.stringify(ui, null, 1)}`);
     await browser.close();
     await prisma.$disconnect();
     process.exit(0);
