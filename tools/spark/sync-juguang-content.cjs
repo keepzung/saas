@@ -583,6 +583,58 @@ await backToList();
     const days = [];
     for (let d = dStart, g = 0; d <= dEnd && g++ < 60; d = new Date(new Date(`${d}T00:00:00Z`).getTime() + 86400000 + 8 * 3600000).toISOString().slice(0, 10)) days.push(d);
     console.log(`[ui-stat] UI驱动收割 ${dStart} ~ ${dEnd}（${days.length} 天）；vseller=${vseller}`);
+    // ── DIAG：摸顶栏「笔记数据范围」预设 + 核心指标卡 DOM ──
+    if (process.env.UI_STAT_DIAG === '1') {
+      const dumpStrip = () => popup.evaluate(() => {
+        const els = [...document.querySelectorAll('div,section')].filter((e) => { const r = e.getBoundingClientRect(); return r.top >= 60 && r.bottom <= 360 && r.width > 400 && (e.innerText || '').length > 30; });
+        return els.sort((a, b) => (b.innerText || '').length - (a.innerText || '').length)[0]?.innerText.replace(/\s+/g, ' ').slice(0, 700) ?? '';
+      }).catch((e) => String(e).slice(0, 100));
+      const reqs = [];
+      popup.on('request', (r) => {
+        if (!/ad\.xiaohongshu\.com\/(api|edith)\//.test(r.url()) || r.method() !== 'POST') return;
+        const m = (r.postData() || '').match(/noteDataStartTime":"(\d+-\d+-\d+)","noteDataEndTime":"(\d+-\d+-\d+)/);
+        reqs.push(r.url().split('/').slice(-2).join('/') + (m ? ` ${m[1]}~${m[2]}` : ''));
+      });
+      console.log(`[DIAG] 初始strip: ${await dumpStrip()}`);
+      for (const t of ['自定义', '近7天']) {
+        const el = popup.getByText(t, { exact: true }).first();
+        if ((await el.count().catch(() => 0)) && (await el.isVisible().catch(() => false))) { await el.click({ timeout: 3000 }).catch(() => {}); break; }
+      }
+      await sleep(1200);
+      const opts = await popup.evaluate(() => {
+        const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+        return [...document.querySelectorAll('.d-popover, [class*=popover], [class*=dropdown]')].filter(vis).map((p) => (p.innerText || '').replace(/\s+/g, ' ').slice(0, 160));
+      }).catch(() => []);
+      console.log(`[DIAG] 预设弹层: ${JSON.stringify(opts)}`);
+      await popup.getByText('昨天', { exact: true }).first().click({ timeout: 3000 }).catch(() => {});
+      await sleep(3000);
+      console.log(`[DIAG] 昨天strip: ${await dumpStrip()}`);
+      console.log(`[DIAG] 昨天 fired: ${JSON.stringify(reqs.slice(-6))}`);
+      reqs.length = 0;
+      const zz = popup.getByText('自定义', { exact: true }).first();
+      if (await zz.count().catch(() => 0)) { await zz.click({ timeout: 3000 }).catch(() => {}); await sleep(1200); }
+      const idxs2 = await popup.evaluate(() => {
+        const els = [...document.querySelectorAll('input')];
+        return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
+      }).catch(() => []);
+      if (idxs2.length >= 2) {
+        for (const i of [idxs2[0], idxs2[1]]) {
+          const inp = popup.locator('input').nth(i);
+          await inp.click({ timeout: 3000 }).catch(() => {});
+          await sleep(300);
+          await inp.press('ControlOrMeta+a').catch(() => {});
+          await inp.type('2026-12-04').catch(() => {});
+          await inp.press('Enter').catch(() => {});
+          await sleep(600);
+        }
+      }
+      await sleep(3000);
+      console.log(`[DIAG] 自定义12-04 strip: ${await dumpStrip()}`);
+      console.log(`[DIAG] 自定义 fired: ${JSON.stringify(reqs.slice(-6))}`);
+      await browser.close();
+      await prisma.$disconnect();
+      process.exit(0);
+    }
     let lastResp = null;
     popup.on('response', async (res) => {
       if (!res.url().includes('creative_center/noteList')) return;
