@@ -1010,6 +1010,15 @@ await backToList();
     await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
     for (let w = 0; w < 20 && !lastNote; w++) await sleep(1000);
     if (!lastNote) { console.log('[ui-notes] 首页无响应，退出'); await browser.close(); await prisma.$disconnect(); process.exit(1); }
+    // 安全闸：默认序=发布时间倒序；若首页行非近期发布（排序可能被动过），中止防采到老笔记
+    const topPub = String(lastNote.rows[0]?.notePublishTime ?? '').slice(0, 10);
+    const pubGuardLo = new Date(new Date(`${dStart0}T00:00:00Z`).getTime() - 4 * 86400000).toISOString().slice(0, 10);
+    if (!(topPub >= pubGuardLo)) {
+      console.log(`[ui-notes] 首页最新发布=${topPub} 早于 ${pubGuardLo}（排序异常），中止`);
+      await browser.close();
+      await prisma.$disconnect();
+      process.exit(1);
+    }
     const total = lastNote.total || 0;
     const totalPage = Math.min(lastNote.totalPage || 1, PAGES);
     console.log(`[ui-notes] total=${total} 收割 ${totalPage} 页 @${lastNote.pageSize}`);
