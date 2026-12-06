@@ -572,7 +572,53 @@ await backToList();
   }
   console.log('[2] 商业内容管理页 OK');
 
-  // ── PROBE_RAW=1：抓页面自身 API 报文（重载+全量监听），定位 406 后平台真实使用的数据接口 ──
+  // ── PROBE_SIGN=1：探测页面签名函数(_webmsxyw 等)，用它给自定义 noteList 请求签名并验证 ──
+  if (process.env.PROBE_SIGN === '1') {
+    const info = await popup.evaluate(() => {
+      const keys = Object.getOwnPropertyNames(window).filter((k) => /xyw|webms|sign/i.test(k));
+      return { keys, hasXyw: typeof window._webmsxyw, href: location.href };
+    }).catch((e) => ({ keys: [String(e).slice(0, 100)], hasXyw: 'err', href: '' }));
+    console.log(`[PROBE_SIGN] 页面=${info.href}\n[PROBE_SIGN] 签名相关全局键: ${JSON.stringify(info.keys)} _webmsxyw=${info.hasXyw}`);
+    if (info.hasXyw === 'function') {
+      const out = await popup.evaluate(async ({ vseller }) => {
+        const url = '/api/leona/creative_center/noteList';
+        const body = {
+          brandUserId: vseller, reportBrandUserId: vseller,
+          noteContentTypeList: [], noteType: 0, spuIdList: [], tagIdList: [], recIdList: [],
+          noteDataStartTime: '2026-12-04', noteDataEndTime: '2026-12-04',
+          notePublishTimeStart: '2026-11-01', notePublishTimeEnd: '2026-12-06',
+          fansNumAccumLower: null, fansNumAccumUpper: null, ownOrderNote: false,
+          staffLabelList: [], staffCountry: [], staffProvince: [], staffCity: [],
+          pageNum: 1, pageSize: 10, sortDirect: '', sortColumn: '', noteCustomType: 0,
+        };
+        let sig = null;
+        try { sig = window._webmsxyw(url, JSON.stringify(body)); } catch (e) { return { sigErr: String(e).slice(0, 200) }; }
+        const headers = {
+          'Content-Type': 'application/json;charset=UTF-8',
+          'v-seller-id': vseller,
+          accept: 'application/json, text/plain, */*',
+        };
+        if (sig) {
+          if (sig['X-s']) headers['x-s'] = sig['X-s'];
+          if (sig['x-s']) headers['x-s'] = sig['x-s'];
+          if (sig['X-t']) headers['x-t'] = String(sig['X-t']);
+          if (sig['x-t']) headers['x-t'] = String(sig['x-t']);
+          if (sig['X-s-common']) headers['x-s-common'] = sig['X-s-common'];
+          if (sig['x-s-common']) headers['x-s-common'] = sig['x-s-common'];
+        }
+        const res = await fetch('https://ad.xiaohongshu.com' + url, {
+          method: 'POST', credentials: 'include', headers, body: JSON.stringify(body),
+        });
+        const t = await res.text().catch(() => '');
+        return { sigKeys: sig ? Object.keys(sig) : null, status: res.status, head: t.slice(0, 400) };
+      }, { vseller }).catch((e) => ({ evalErr: String(e).slice(0, 300) }));
+      console.log(`[PROBE_SIGN] 签名结果: ${JSON.stringify(out).slice(0, 600)}`);
+    }
+    await browser.close();
+    await prisma.$disconnect();
+    process.exit(0);
+  }
+
   if (process.env.PROBE_RAW === '1') {
     const reqs = [];
     popup.on('request', (req) => {
