@@ -572,6 +572,74 @@ await backToList();
   }
   console.log('[2] 商业内容管理页 OK');
 
+  // ── --ui-stat：UI驱动收割合计行（平台强制签名后接口拉数失效，改让页面自己签名发请求）──
+  // 设日期区间→点查询→监听 noteList 响应取 noteStatData → 写 KoxContentStatDaily（与旧 stat-daily 同口径）
+  if (process.argv.includes('--ui-stat')) {
+    const sIdx = process.argv.indexOf('--start');
+    const eIdx = process.argv.indexOf('--end');
+    const todayStr0 = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+    const dEnd = eIdx > -1 ? process.argv[eIdx + 1] : todayStr0;
+    const dStart = sIdx > -1 ? process.argv[sIdx + 1] : dEnd;
+    const days = [];
+    for (let d = dStart, g = 0; d <= dEnd && g++ < 60; d = new Date(new Date(`${d}T00:00:00Z`).getTime() + 86400000 + 8 * 3600000).toISOString().slice(0, 10)) days.push(d);
+    console.log(`[ui-stat] UI驱动收割 ${dStart} ~ ${dEnd}（${days.length} 天）；vseller=${vseller}`);
+    let lastResp = null;
+    popup.on('response', async (res) => {
+      if (!res.url().includes('creative_center/noteList')) return;
+      try {
+        const j = JSON.parse(await res.text());
+        const reqDay = (res.request().postData() || '').match(/noteDataStartTime":"(\d{4}-\d{2}-\d{2})/)?.[1] ?? null;
+        lastResp = { day: reqDay, stat: j?.data?.noteStatData ?? null, total: j?.data?.total ?? 0 };
+      } catch {}
+    });
+    const setDateInput = async (input, val) => {
+      try { await input.fill(val, { timeout: 2500 }); return true; } catch {}
+      await input.click({ timeout: 3000 }).catch(() => {});
+      await input.press('ControlOrMeta+a').catch(() => {});
+      await input.type(val).catch(() => {});
+      await input.press('Enter').catch(() => {});
+      return (await input.inputValue().catch(() => '')) === val;
+    };
+    const F3 = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n) : 0; };
+    let okDays = 0;
+    for (const day of days) {
+      lastResp = null;
+      const idxs = await popup.evaluate(() => {
+        const els = [...document.querySelectorAll('input')];
+        return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
+      }).catch(() => []);
+      if (idxs.length < 2) { console.log(`[ui-stat ${day}] 未找到可见日期输入对（idx=${idxs}）`); break; }
+      const okS = await setDateInput(popup.locator('input').nth(idxs[0]), day);
+      const okE = await setDateInput(popup.locator('input').nth(idxs[1]), day);
+      await popup.getByText('查询', { exact: true }).first().click({ timeout: 4000 }).catch(async () => {
+        await popup.getByRole('button', { name: /查\s*询/ }).first().click({ timeout: 3000 }).catch(() => {});
+      });
+      for (let w = 0; w < 25 && !(lastResp && lastResp.day === day); w++) await sleep(1000);
+      const got = lastResp && lastResp.day === day;
+      console.log(`[ui-stat ${day}] 输入S=${okS} E=${okE} 响应=${got ? `total=${lastResp.total}` : (lastResp ? `day错配=${lastResp.day}` : '无')}`);
+      if (got && lastResp.stat) {
+        const s = lastResp.stat;
+        const dayDate = new Date(`${day}T00:00:00+08:00`);
+        const vals = { impNum: F3(s.impNum), readFeedNum: F3(s.readFeedNum), engageCnt: F3(s.engageCnt), followCnt: F3(s.followCnt), noteNum: F3(s.noteNum), ziranImpCnt: F3(s.ziranImpCnt), ziranReadCnt: F3(s.ziranReadCnt), tuiguangImpCnt: F3(s.tuiguangImpCnt), tuiguangReadCnt: F3(s.tuiguangReadCnt), vSellerName: TARGET };
+        await prisma.koxContentStatDaily.upsert({
+          where: { brandId_day_vSellerId: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller } },
+          update: vals,
+          create: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller, ...vals },
+        }).catch((e) => console.log(`[ui-stat ${day}] upsert失败: ${String(e).slice(0, 120)}`));
+        okDays += 1;
+        console.log(`[ui-stat ${day}] 合计落库: ${vals.noteNum}篇/${vals.impNum}曝光/${vals.readFeedNum}阅读/${vals.engageCnt}互动/${vals.followCnt}关注`);
+      }
+      await sleep(1800);
+    }
+    await prisma.sparkSyncLog.create({
+      data: { brandId: 6, syncType: 'content_stat_daily', statDate: dEnd, fetched: okDays, upserted: okDays, message: `ui-stat(UI驱动收割,绕平台签名) ok ${okDays}/${days.length} days` },
+    }).catch(() => {});
+    console.log(`[ui-stat] 完成：${okDays}/${days.length} 天`);
+    await browser.close();
+    await prisma.$disconnect();
+    process.exit(0);
+  }
+
   // ── PROBE_PATCH=1：双patch验证——劫持页面签名栈为我们的请求体签名(过406的关键实验) ──
   if (process.env.PROBE_PATCH === '1') {
     const testBody = {
