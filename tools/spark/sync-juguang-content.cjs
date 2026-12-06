@@ -1034,6 +1034,8 @@ await backToList();
     }
     const rows = allRows;
     console.log(`[ui-notes] 收割 ${rows.length} 行`);
+    const ndSample2 = rows.find((r) => r.noteData);
+    if (ndSample2) fs.writeFileSync(path.join(__dirname, 'state', 'noteData-sample-ui.json'), JSON.stringify({ noteId: ndSample2.noteId, notePublishTime: ndSample2.notePublishTime, noteData: ndSample2.noteData }, null, 1), 'utf8');
     if (process.env.UI_NOTES_NOWRITE === '1') {
       const sample = rows.slice(0, 3).map((r) => `${String(r.notePublishTime).slice(0, 10)}/dk${r.noteData?.dateKey}/imp${r.noteData?.impNum}`);
       console.log(`[ui-notes] NOWRITE 样例: ${sample.join(' | ')}`);
