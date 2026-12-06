@@ -594,14 +594,17 @@ await backToList();
     await popup.context().addInitScript((arg) => {
       const SUB = arg.subBody;
       window.__pendingBody = null;
-      // 拦 _webmsxyw：bundle 后注入的全局，用 setter 陷阱包裹
+      window.__diag = { xywSet: 0, xywWrappedCalls: 0, xywNoteList: 0, fetchNoteList: 0, fetchSwapped: 0, xhrNoteList: 0, xhrSwapped: 0, href: location.href };
       let _xyw;
       Object.defineProperty(window, '_webmsxyw', {
         configurable: true,
         get: () => _xyw,
         set: (fn) => {
+          window.__diag.xywSet += 1;
           _xyw = function (url, data) {
+            window.__diag.xywWrappedCalls += 1;
             if (String(url).includes('creative_center/noteList')) {
+              window.__diag.xywNoteList += 1;
               window.__pendingBody = SUB;
               return fn.call(window, url, SUB);
             }
@@ -609,26 +612,30 @@ await backToList();
           };
         },
       });
-      // 拦 fetch：出站时换体
       const of_ = window.fetch;
       window.fetch = function (input, init) {
         try {
           const url = typeof input === 'string' ? input : (input && input.url) || '';
-          if (url.includes('creative_center/noteList') && window.__pendingBody) {
-            if (init && typeof init === 'object' && 'body' in init) {
+          if (url.includes('creative_center/noteList')) {
+            window.__diag.fetchNoteList += 1;
+            if (window.__pendingBody && init && typeof init === 'object' && 'body' in init) {
               init = { ...init, body: window.__pendingBody };
               window.__pendingBody = null;
+              window.__diag.fetchSwapped += 1;
             }
           }
         } catch {}
         return of_.apply(this, init !== undefined ? [input, init] : [input]);
       };
-      // 拦 XHR：open 时挂标记，send 时换体
       const oo_ = XMLHttpRequest.prototype.open;
       XMLHttpRequest.prototype.open = function (m, url) {
-        if (String(url).includes('creative_center/noteList') && window.__pendingBody) {
-          this.__swapBody = window.__pendingBody;
-          window.__pendingBody = null;
+        if (String(url).includes('creative_center/noteList')) {
+          window.__diag.xhrNoteList += 1;
+          if (window.__pendingBody) {
+            this.__swapBody = window.__pendingBody;
+            window.__pendingBody = null;
+            window.__diag.xhrSwapped += 1;
+          }
         }
         return oo_.apply(this, arguments);
       };
@@ -642,6 +649,15 @@ await backToList();
     await sleep(15000);
     console.log(`[PROBE_PATCH] noteList 响应 ${results.length} 个:`);
     for (const r of results) console.log(`  ${JSON.stringify(r)}`);
+    const diag = await popup.evaluate(() => window.__diag).catch(() => null);
+    const frames = popup.frames().map((f) => f.url().slice(0, 80));
+    console.log(`[PROBE_PATCH] 主frame诊断: ${JSON.stringify(diag)}`);
+    console.log(`[PROBE_PATCH] frames(${frames.length}): ${frames.join(' | ')}`);
+    for (const f of popup.frames()) {
+      if (f === popup.mainFrame()) continue;
+      const d = await f.evaluate(() => window.__diag).catch(() => null);
+      if (d) console.log(`[PROBE_PATCH] 子frame诊断(${f.url().slice(0, 60)}): ${JSON.stringify(d)}`);
+    }
     console.log(`[PROBE_PATCH] 判定: ${results.some((r) => r.status === 200 && r.total > 0 && r.reqBodyDay === '2026-12-01') ? '✅ 通了——页面签名栈可为我们的请求体签名' : '❌ 未通'}`);
     await browser.close();
     await prisma.$disconnect();
