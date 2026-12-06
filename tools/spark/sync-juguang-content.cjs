@@ -611,8 +611,9 @@ await backToList();
     // 预设下拉：全部/昨天/近7天/近30天/近90天/自定义（12-06 实测）
     let curPreset = '近7天';
     const openPresetAndPick = async (label) => {
+      // 注意：页面有两条筛选栏（顶部核心指标+下方笔记表格），搜索按钮属于下方——统一操作下方（DOM 靠后 → .last()）
       for (const t of [curPreset, '近7天', '昨天', '近30天', '自定义', '全部']) {
-        const el = popup.getByText(t, { exact: true }).first();
+        const el = popup.getByText(t, { exact: true }).last();
         if ((await el.count().catch(() => 0)) && (await el.isVisible().catch(() => false))) {
           await el.click({ timeout: 3000 }).catch(() => {});
           break;
@@ -645,7 +646,11 @@ await backToList();
           const els = [...document.querySelectorAll('input')];
           return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
         }).catch(() => []);
-        if (idxs.length >= 2) typed = (await setDateRange(popup.locator('input').nth(idxs[0]), popup.locator('input').nth(idxs[1]), day)).join('~');
+        if (idxs.length >= 2) {
+          const si = idxs[idxs.length - 2];
+          const ei = idxs[idxs.length - 1];
+          typed = (await setDateRange(popup.locator('input').nth(si), popup.locator('input').nth(ei), day)).join('~');
+        }
       }
       await popup.screenshot({ path: path.join(__dirname, 'state', `ui-stat-${day}.png`) }).catch(() => {});
       await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
