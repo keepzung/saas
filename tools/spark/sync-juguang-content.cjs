@@ -604,19 +604,26 @@ await backToList();
     let okDays = 0;
     for (const day of days) {
       lastResp = null;
+      const apiPosts = [];
+      const tmpListen = (res) => { if (/ad\.xiaohongshu\.com\/(api|edith)\//.test(res.url()) && res.request().method() === 'POST') apiPosts.push({ u: res.url().replace('https://ad.xiaohongshu.com', '').slice(0, 70), s: res.status() }); };
+      popup.on('response', tmpListen);
       const idxs = await popup.evaluate(() => {
         const els = [...document.querySelectorAll('input')];
         return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
       }).catch(() => []);
-      if (idxs.length < 2) { console.log(`[ui-stat ${day}] 未找到可见日期输入对（idx=${idxs}）`); break; }
+      if (idxs.length < 2) { console.log(`[ui-stat ${day}] 未找到可见日期输入对（idx=${idxs}）`); popup.off('response', tmpListen); break; }
       const okS = await setDateInput(popup.locator('input').nth(idxs[0]), day);
       const okE = await setDateInput(popup.locator('input').nth(idxs[1]), day);
-      await popup.getByText('查询', { exact: true }).first().click({ timeout: 4000 }).catch(async () => {
-        await popup.getByRole('button', { name: /查\s*询/ }).first().click({ timeout: 3000 }).catch(() => {});
-      });
+      const valS = await popup.locator('input').nth(idxs[0]).inputValue().catch(() => '?');
+      const valE = await popup.locator('input').nth(idxs[1]).inputValue().catch(() => '?');
+      const qBtns = await popup.evaluate(() => [...document.querySelectorAll('button, [role=button], span, a')].filter((e) => (e.textContent || '').trim() === '查询' && !!(e.offsetWidth || e.offsetHeight)).map((e) => ({ tag: e.tagName, cls: String(e.className).slice(0, 40) }))).catch(() => []);
+      console.log(`[ui-stat ${day}] 输入S=${okS}(${valS}) E=${okE}(${valE}) 查询按钮=${JSON.stringify(qBtns)}`);
+      let clicked = false;
+      try { await popup.getByText('查询', { exact: true }).first().click({ timeout: 4000 }); clicked = true; } catch { try { await popup.getByRole('button', { name: /查\s*询/ }).first().click({ timeout: 3000 }); clicked = true; } catch {} }
       for (let w = 0; w < 25 && !(lastResp && lastResp.day === day); w++) await sleep(1000);
       const got = lastResp && lastResp.day === day;
-      console.log(`[ui-stat ${day}] 输入S=${okS} E=${okE} 响应=${got ? `total=${lastResp.total}` : (lastResp ? `day错配=${lastResp.day}` : '无')}`);
+      console.log(`[ui-stat ${day}] 点击=${clicked} 响应=${got ? `total=${lastResp.total}` : (lastResp ? `day错配=${lastResp.day}` : '无')} API波动=${JSON.stringify(apiPosts.slice(0, 8))}`);
+      popup.off('response', tmpListen);
       if (got && lastResp.stat) {
         const s = lastResp.stat;
         const dayDate = new Date(`${day}T00:00:00+08:00`);
