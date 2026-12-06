@@ -592,16 +592,20 @@ await backToList();
         lastResp = { day: reqDay, stat: j?.data?.noteStatData ?? null, total: j?.data?.total ?? 0 };
       } catch {}
     });
-    const setDateInput = async (input, val) => {
-      let ok = false;
-      try { await input.fill(val, { timeout: 2500 }); ok = true; } catch {}
-      if (!ok) {
-        await input.click({ timeout: 3000 }).catch(() => {});
-        await input.press('ControlOrMeta+a').catch(() => {});
-        await input.type(val).catch(() => {});
-      }
-      await input.press('Enter').catch(() => {});
-      return (await input.inputValue().catch(() => '')) === val;
+    const setDateRange = async (si, ei, val) => {
+      await si.click({ timeout: 3000 }).catch(() => {});
+      await sleep(400);
+      await si.press('ControlOrMeta+a').catch(() => {});
+      await si.type(val).catch(() => {});
+      await si.press('Enter').catch(() => {});
+      await sleep(600);
+      await ei.click({ timeout: 3000 }).catch(() => {});
+      await sleep(400);
+      await ei.press('ControlOrMeta+a').catch(() => {});
+      await ei.type(val).catch(() => {});
+      await ei.press('Enter').catch(() => {});
+      await sleep(600);
+      return [(await si.inputValue().catch(() => '')), (await ei.inputValue().catch(() => ''))];
     };
     const F3 = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n) : 0; };
     let okDays = 0;
@@ -615,12 +619,9 @@ await backToList();
         return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
       }).catch(() => []);
       if (idxs.length < 2) { console.log(`[ui-stat ${day}] 未找到可见日期输入对（idx=${idxs}）`); popup.off('response', tmpListen); break; }
-      const okS = await setDateInput(popup.locator('input').nth(idxs[0]), day);
-      const okE = await setDateInput(popup.locator('input').nth(idxs[1]), day);
-      const valS = await popup.locator('input').nth(idxs[0]).inputValue().catch(() => '?');
-      const valE = await popup.locator('input').nth(idxs[1]).inputValue().catch(() => '?');
+      const [valS, valE] = await setDateRange(popup.locator('input').nth(idxs[0]), popup.locator('input').nth(idxs[1]), day);
       const qBtns = await popup.evaluate(() => [...document.querySelectorAll('button, [role=button], .ant-btn, a')].filter((e) => !!(e.offsetWidth || e.offsetHeight)).map((e) => (e.textContent || '').replace(/\s+/g, '').slice(0, 12)).filter(Boolean)).catch(() => []);
-      console.log(`[ui-stat ${day}] 输入S=${okS}(${valS}) E=${okE}(${valE}) 可见按钮=${JSON.stringify([...new Set(qBtns)])}`);
+      console.log(`[ui-stat ${day}] 输入S=(${valS}) E=(${valE}) 可见按钮=${JSON.stringify([...new Set(qBtns)])}`);
       let clicked = false;
       try { await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }); clicked = true; } catch { try { await popup.getByRole('button', { name: /搜\s*索/ }).first().click({ timeout: 3000 }); clicked = true; } catch {} }
       for (let w = 0; w < 25 && !(lastResp && lastResp.day === day); w++) await sleep(1000);
