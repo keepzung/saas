@@ -618,15 +618,17 @@ await backToList();
       }).catch(() => []);
       let typed = '-';
       if (idxs.length >= 2) {
-        const si = idxs[idxs.length - 2];
-        const ei = idxs[idxs.length - 1];
-        typed = (await setDateRange(popup.locator('input').nth(si), popup.locator('input').nth(ei), day)).join('~');
+        // 12-06 标定实锤：noteStatData 跟顶部「笔记数据范围」栏（默认近7天滑动窗），请求体 noteDataStartTime 跟下方表格栏——两栏都打字
+        const pairs = idxs.length >= 4 ? [[idxs[0], idxs[1]], [idxs[idxs.length - 2], idxs[idxs.length - 1]]] : [[idxs[0], idxs[1]]];
+        const tps = [];
+        for (const [a, b] of pairs) tps.push(await setDateRange(popup.locator('input').nth(a), popup.locator('input').nth(b), day));
+        typed = tps.map((p) => p.join('~')).join(' + ');
       }
       await popup.screenshot({ path: path.join(__dirname, 'state', `ui-stat-${day}.png`) }).catch(() => {});
       await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
       for (let w = 0; w < 25 && !(lastResp && lastResp.day === day); w++) await sleep(1000);
       const got = lastResp && lastResp.day === day;
-      console.log(`[ui-stat ${day}] 输入=${typed} 响应=${got ? `total=${lastResp.total}` : (lastResp ? `day错配=${lastResp.day}` : '无')} stat=${got && lastResp.stat ? JSON.stringify(lastResp.stat).slice(0, 400) : '-'}`);
+      console.log(`[ui-stat ${day}] 输入=${typed} 响应=${got ? `total=${lastResp.total}` : (lastResp ? `day错配=${lastResp.day}` : '无')} stat=${got && lastResp.stat ? JSON.stringify(lastResp.stat).slice(0, 900) : '-'}`);
       if (process.env.UI_STAT_NOWRITE === '1') { console.log(`[ui-stat ${day}] NOWRITE 标定模式，不落库`); await sleep(1200); continue; }
       if (got && lastResp.stat) {
         const s = lastResp.stat;
