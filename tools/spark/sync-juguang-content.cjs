@@ -631,11 +631,12 @@ await backToList();
       }, idxs).catch(() => []);
       const zdy = await popup.evaluate(() => [...document.querySelectorAll('span,button,div')].filter((e) => (e.textContent || '').trim() === '自定义' && !!(e.offsetWidth)).map((e) => ({ tag: e.tagName, cls: String(e.className).slice(0, 40) }))).catch(() => []);
       const dcomp = await popup.evaluate(() => {
-        const el = document.querySelectorAll('d-daterangepicker')[0];
-        if (!el) return null;
-        const proto = Object.getPrototypeOf(el);
-        const props = [...Object.getOwnPropertyNames(proto), ...Object.getOwnPropertyNames(el)];
-        return { props: props.slice(0, 40), value: String(el.value), attr: el.getAttributeNames() };
+        const el = document.querySelector('.d-daterangepicker-wrapper') || document.querySelector('[class*=d-daterangepicker]');
+        if (!el) return { err: 'no wrapper' };
+        const vue2 = !!el.__vue__;
+        const vue3 = el.__vueParentComponent ? Object.keys(el.__vueParentComponent.ctx || el.__vueParentComponent.exposed || {}).slice(0, 30) : null;
+        const panels = [...document.querySelectorAll('[class*=panel], [class*=dropdown], [class*=calendar], [class*=picker]')].filter((e) => !!(e.offsetWidth)).map((e) => ({ cls: String(e.className).slice(0, 50), txt: (e.textContent || '').replace(/\s+/g, ' ').slice(0, 80) })).slice(0, 8);
+        return { vue2, vue3, panels };
       }).catch((e) => String(e).slice(0, 100));
       console.log(`[ui-stat] 自定义元素: ${JSON.stringify(zdy)}\n[ui-stat] d-daterangepicker API: ${JSON.stringify(dcomp)}`);
       const [valS, valE] = await setDateRange(popup.locator('input').nth(idxs[0]), popup.locator('input').nth(idxs[1]), day);
