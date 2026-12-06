@@ -574,50 +574,63 @@ await backToList();
 
   // ── PROBE_SIGN=1：探测页面签名函数(_webmsxyw 等)，用它给自定义 noteList 请求签名并验证 ──
   if (process.env.PROBE_SIGN === '1') {
-    const info = await popup.evaluate(() => {
-      const keys = Object.getOwnPropertyNames(window).filter((k) => /xyw|webms|sign/i.test(k));
-      return { keys, hasXyw: typeof window._webmsxyw, href: location.href };
-    }).catch((e) => ({ keys: [String(e).slice(0, 100)], hasXyw: 'err', href: '' }));
-    console.log(`[PROBE_SIGN] 页面=${info.href}\n[PROBE_SIGN] 签名相关全局键: ${JSON.stringify(info.keys)} _webmsxyw=${info.hasXyw}`);
-    if (info.hasXyw === 'function') {
-      const out = await popup.evaluate(async ({ vseller }) => {
-        const url = '/api/leona/creative_center/noteList';
-        const body = {
-          brandUserId: vseller, reportBrandUserId: vseller,
-          noteContentTypeList: [], noteType: 0, spuIdList: [], tagIdList: [], recIdList: [],
-          noteDataStartTime: '2026-12-04', noteDataEndTime: '2026-12-04',
-          notePublishTimeStart: '2026-11-01', notePublishTimeEnd: '2026-12-06',
-          fansNumAccumLower: null, fansNumAccumUpper: null, ownOrderNote: false,
-          staffLabelList: [], staffCountry: [], staffProvince: [], staffCity: [],
-          pageNum: 1, pageSize: 10, sortDirect: '', sortColumn: '', noteCustomType: 0,
-        };
-        let sig = null;
-        try { sig = window._webmsxyw(url, JSON.stringify(body)); } catch (e) { return { sigErr: String(e).slice(0, 200) }; }
+    // 1) 重载页面捕获真实请求里的 x-s-common
+    let xsCommon = '';
+    let b3 = '';
+    popup.on('request', (req) => {
+      if (!xsCommon && /ad\.xiaohongshu\.com\/api\//.test(req.url()) && req.method() === 'POST') {
+        const h = req.headers();
+        if (h['x-s-common']) { xsCommon = h['x-s-common']; b3 = h['x-b3-traceid'] || ''; }
+      }
+    });
+    await popup.reload({ waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    await sleep(12000);
+    for (const label of ['已读', '我知道了', '暂时忽略']) {
+      const btn = popup.getByText(label, { exact: true }).first();
+      if (await btn.count().catch(() => 0)) { await btn.click({ timeout: 2000 }).catch(() => {}); await sleep(500); }
+    }
+    await sleep(3000);
+    console.log(`[PROBE_SIGN] x-s-common 捕获: ${xsCommon ? xsCommon.slice(0, 60) + `...(len ${xsCommon.length})` : '未捕获'} b3=${b3}`);
+    // 2) 组合签名请求
+    const out = await popup.evaluate(async ({ vseller, xsCommon, b3 }) => {
+      const url = '/api/leona/creative_center/noteList';
+      const mkBody = (day) => ({
+        brandUserId: vseller, reportBrandUserId: vseller,
+        noteContentTypeList: [], noteType: 0, spuIdList: [], tagIdList: [], recIdList: [],
+        noteDataStartTime: day, noteDataEndTime: day,
+        notePublishTimeStart: '2026-11-01', notePublishTimeEnd: '2026-12-06',
+        fansNumAccumLower: null, fansNumAccumUpper: null, ownOrderNote: false,
+        staffLabelList: [], staffCountry: [], staffProvince: [], staffCity: [],
+        pageNum: 1, pageSize: 10, sortDirect: '', sortColumn: '', noteCustomType: 0,
+      });
+      const call = async (day, useCommon) => {
+        const body = mkBody(day);
+        const sig = window._webmsxyw(url, JSON.stringify(body));
         const headers = {
           'Content-Type': 'application/json;charset=UTF-8',
           'v-seller-id': vseller,
           accept: 'application/json, text/plain, */*',
+          'x-s': sig['X-s'] || sig['x-s'],
+          'x-t': String(sig['X-t'] || sig['x-t']),
         };
-        if (sig) {
-          if (sig['X-s']) headers['x-s'] = sig['X-s'];
-          if (sig['x-s']) headers['x-s'] = sig['x-s'];
-          if (sig['X-t']) headers['x-t'] = String(sig['X-t']);
-          if (sig['x-t']) headers['x-t'] = String(sig['x-t']);
-          if (sig['X-s-common']) headers['x-s-common'] = sig['X-s-common'];
-          if (sig['x-s-common']) headers['x-s-common'] = sig['x-s-common'];
-        }
-        const res = await fetch('https://ad.xiaohongshu.com' + url, {
-          method: 'POST', credentials: 'include', headers, body: JSON.stringify(body),
-        });
+        if (useCommon && xsCommon) { headers['x-s-common'] = xsCommon; if (b3) headers['x-b3-traceid'] = b3; }
+        const res = await fetch('https://ad.xiaohongshu.com' + url, { method: 'POST', credentials: 'include', headers, body: JSON.stringify(body) });
         const t = await res.text().catch(() => '');
-        return { sigKeys: sig ? Object.keys(sig) : null, status: res.status, head: t.slice(0, 400) };
-      }, { vseller }).catch((e) => ({ evalErr: String(e).slice(0, 300) }));
-      console.log(`[PROBE_SIGN] 签名结果: ${JSON.stringify(out).slice(0, 600)}`);
-    }
+        return { status: res.status, head: t.slice(0, 260) };
+      };
+      const noCommon = await call('2026-12-04', false);
+      const withCommon = await call('2026-12-04', true);
+      const dayOld = await call('2026-12-01', true);
+      return { noCommon, withCommon, dayOld };
+    }, { vseller, xsCommon, b3 }).catch((e) => ({ evalErr: String(e).slice(0, 300) }));
+    console.log(`[PROBE_SIGN] 无common: ${JSON.stringify(out.noCommon)}`);
+    console.log(`[PROBE_SIGN] 带common(12-04): ${JSON.stringify(out.withCommon)}`);
+    console.log(`[PROBE_SIGN] 带common(12-01): ${JSON.stringify(out.dayOld)}`);
     await browser.close();
     await prisma.$disconnect();
     process.exit(0);
   }
+
 
   if (process.env.PROBE_RAW === '1') {
     const reqs = [];
