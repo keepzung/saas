@@ -577,8 +577,8 @@ await backToList();
   if (process.argv.includes('--ui-stat')) {
     const sIdx = process.argv.indexOf('--start');
     const eIdx = process.argv.indexOf('--end');
-    const todayStr0 = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
-    const dEnd = eIdx > -1 ? process.argv[eIdx + 1] : todayStr0;
+    // 默认收割昨天（T-1 早上已出数；今天的数据平台次日才出）
+    const dEnd = eIdx > -1 ? process.argv[eIdx + 1] : new Date(Date.now() - 86400000 + 8 * 3600_000).toISOString().slice(0, 10);
     const dStart = sIdx > -1 ? process.argv[sIdx + 1] : dEnd;
     const days = [];
     for (let d = dStart, g = 0; d <= dEnd && g++ < 60; d = new Date(new Date(`${d}T00:00:00Z`).getTime() + 86400000 + 8 * 3600000).toISOString().slice(0, 10)) days.push(d);
