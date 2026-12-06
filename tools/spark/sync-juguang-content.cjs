@@ -608,55 +608,25 @@ await backToList();
       return [(await si.inputValue().catch(() => '')), (await ei.inputValue().catch(() => ''))];
     };
     const F3 = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n) : 0; };
-    // 预设下拉：全部/昨天/近7天/近30天/近90天/自定义（12-06 实测）
-    let curPreset = '近7天';
-    const openPresetAndPick = async (label) => {
-      // 注意：页面有两条筛选栏（顶部核心指标+下方笔记表格），搜索按钮属于下方——统一操作下方（DOM 靠后 → .last()）
-      for (const t of [curPreset, '近7天', '昨天', '近30天', '自定义', '全部']) {
-        const el = popup.getByText(t, { exact: true }).last();
-        if ((await el.count().catch(() => 0)) && (await el.isVisible().catch(() => false))) {
-          await el.click({ timeout: 3000 }).catch(() => {});
-          break;
-        }
-      }
-      await sleep(1100);
-      const pops = popup.locator('.d-popover');
-      const n = await pops.count().catch(() => 0);
-      for (let i = 0; i < n; i++) {
-        const p = pops.nth(i);
-        if (!(await p.isVisible().catch(() => false))) continue;
-        const opt = p.getByText(label, { exact: true }).first();
-        if (await opt.count().catch(() => 0)) {
-          await opt.click({ timeout: 3000 }).catch(() => {});
-          curPreset = label;
-          return true;
-        }
-      }
-      return false;
-    };
-    const yesterdayCst = new Date(Date.now() - 86400000 + 8 * 3600_000).toISOString().slice(0, 10);
+    // 12-06 实测：预设下拉点击不可靠，但下方筛选栏的日期输入对直接打字即可提交（无需先切预设）
     let okDays = 0;
     for (const day of days) {
       lastResp = null;
-      const preset = day === yesterdayCst ? '昨天' : '自定义';
-      const picked = await openPresetAndPick(preset);
+      const idxs = await popup.evaluate(() => {
+        const els = [...document.querySelectorAll('input')];
+        return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
+      }).catch(() => []);
       let typed = '-';
-      if (preset === '自定义') {
-        const idxs = await popup.evaluate(() => {
-          const els = [...document.querySelectorAll('input')];
-          return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
-        }).catch(() => []);
-        if (idxs.length >= 2) {
-          const si = idxs[idxs.length - 2];
-          const ei = idxs[idxs.length - 1];
-          typed = (await setDateRange(popup.locator('input').nth(si), popup.locator('input').nth(ei), day)).join('~');
-        }
+      if (idxs.length >= 2) {
+        const si = idxs[idxs.length - 2];
+        const ei = idxs[idxs.length - 1];
+        typed = (await setDateRange(popup.locator('input').nth(si), popup.locator('input').nth(ei), day)).join('~');
       }
       await popup.screenshot({ path: path.join(__dirname, 'state', `ui-stat-${day}.png`) }).catch(() => {});
       await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
       for (let w = 0; w < 25 && !(lastResp && lastResp.day === day); w++) await sleep(1000);
       const got = lastResp && lastResp.day === day;
-      console.log(`[ui-stat ${day}] 预设=${preset}(${picked}) 输入=${typed} 响应=${got ? `total=${lastResp.total}` : (lastResp ? `day错配=${lastResp.day}` : '无')}`);
+      console.log(`[ui-stat ${day}] 输入=${typed} 响应=${got ? `total=${lastResp.total}` : (lastResp ? `day错配=${lastResp.day}` : '无')}`);
       if (got && lastResp.stat) {
         const s = lastResp.stat;
         const dayDate = new Date(`${day}T00:00:00+08:00`);
