@@ -641,16 +641,27 @@ await backToList();
       console.log(`[ui-stat] 自定义元素: ${JSON.stringify(zdy)}\n[ui-stat] d-daterangepicker API: ${JSON.stringify(dcomp)}`);
       const [valS, valE] = await setDateRange(popup.locator('input').nth(idxs[0]), popup.locator('input').nth(idxs[1]), day);
       // ── 解剖：重新点开选择器，看弹出面板的结构 ──
-      await popup.locator('input').nth(idxs[0]).click({ timeout: 3000 }).catch(() => {});
-      await sleep(1500);
-      const anatomy = await popup.evaluate(() => {
+      const selInfo = await popup.evaluate(() => {
         const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
-        const zdy = [...document.querySelectorAll('*')].filter((e) => (e.childElementCount === 0 || e.children.length === 0) && (e.textContent || '').trim() === '自定义' && vis(e)).slice(0, 3).map((e) => ({ tag: e.tagName, cls: String(e.className).slice(0, 40), top: Math.round(e.getBoundingClientRect().top) }));
-        const cal = [...document.querySelectorAll('[class*=calendar], [class*=day], [class*=cell], [class*=preset], [class*=shortcut], [class*=range-panel], [class*=panel]')].filter(vis).slice(0, 10).map((e) => ({ cls: String(e.className).slice(0, 44), txt: (e.textContent || '').replace(/\s+/g, ' ').slice(0, 40), kids: e.children.length }));
-        const tail = [...document.body.children].slice(-4).map((e) => ({ tag: e.tagName, cls: String(e.className).slice(0, 50), id: e.id }));
-        return { zdy, cal, tail };
-      }).catch((e) => String(e).slice(0, 120));
-      console.log(`[ui-stat] 面板解剖: ${JSON.stringify(anatomy)}`);
+        const sels = [...document.querySelectorAll('[class*=d-select]')].filter((e) => vis(e) && e.getBoundingClientRect().top < 250 && (e.textContent || '').trim().length < 20).slice(0, 8).map((e) => ({ cls: String(e.className).slice(0, 40), txt: (e.textContent || '').trim().slice(0, 16), top: Math.round(e.getBoundingClientRect().top), left: Math.round(e.getBoundingClientRect().left) }));
+        return sels;
+      }).catch((e) => String(e).slice(0, 100));
+      console.log(`[ui-stat] 候选select: ${JSON.stringify(selInfo)}`);
+      // 点开最靠近日期输入的那个 select（left 最大且 top<250）
+      const clickIdx = await popup.evaluate(() => {
+        const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+        const cands = [...document.querySelectorAll('[class*=d-select-trigger], [class*=d-select-selector], [class*=d-select]')].filter((e) => vis(e) && e.getBoundingClientRect().top < 250);
+        if (!cands.length) return -1;
+        cands.sort((a, b) => (b.getBoundingClientRect().left - a.getBoundingClientRect().left));
+        cands[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        return cands.length;
+      }).catch(() => -1);
+      await sleep(1200);
+      const menuOpts = await popup.evaluate(() => {
+        const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+        return [...document.querySelectorAll('.d-popover [class*=select-item], .d-popover [class*=option], .d-popover li, .d-dropdown-item')].filter(vis).slice(0, 15).map((e) => (e.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24));
+      }).catch((e) => String(e).slice(0, 100));
+      console.log(`[ui-stat] 点击select(${clickIdx}个候选) 菜单选项: ${JSON.stringify(menuOpts)}`);
       const qBtns = await popup.evaluate(() => [...document.querySelectorAll('button, [role=button], .ant-btn, a')].filter((e) => !!(e.offsetWidth || e.offsetHeight)).map((e) => (e.textContent || '').replace(/\s+/g, '').slice(0, 12)).filter(Boolean)).catch(() => []);
       console.log(`[ui-stat ${day}] 输入S=(${valS}) E=(${valE}) 可见按钮=${JSON.stringify([...new Set(qBtns)])}`);
       let clicked = false;
