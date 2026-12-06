@@ -616,8 +616,8 @@ await backToList();
       const okE = await setDateInput(popup.locator('input').nth(idxs[1]), day);
       const valS = await popup.locator('input').nth(idxs[0]).inputValue().catch(() => '?');
       const valE = await popup.locator('input').nth(idxs[1]).inputValue().catch(() => '?');
-      const qBtns = await popup.evaluate(() => [...document.querySelectorAll('button, [role=button], span, a')].filter((e) => (e.textContent || '').trim() === '查询' && !!(e.offsetWidth || e.offsetHeight)).map((e) => ({ tag: e.tagName, cls: String(e.className).slice(0, 40) }))).catch(() => []);
-      console.log(`[ui-stat ${day}] 输入S=${okS}(${valS}) E=${okE}(${valE}) 查询按钮=${JSON.stringify(qBtns)}`);
+      const qBtns = await popup.evaluate(() => [...document.querySelectorAll('button, [role=button], .ant-btn, a')].filter((e) => !!(e.offsetWidth || e.offsetHeight)).map((e) => (e.textContent || '').replace(/\s+/g, '').slice(0, 12)).filter(Boolean)).catch(() => []);
+      console.log(`[ui-stat ${day}] 输入S=${okS}(${valS}) E=${okE}(${valE}) 可见按钮=${JSON.stringify([...new Set(qBtns)])}`);
       let clicked = false;
       try { await popup.getByText('查询', { exact: true }).first().click({ timeout: 4000 }); clicked = true; } catch { try { await popup.getByRole('button', { name: /查\s*询/ }).first().click({ timeout: 3000 }); clicked = true; } catch {} }
       for (let w = 0; w < 25 && !(lastResp && lastResp.day === day); w++) await sleep(1000);
