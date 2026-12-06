@@ -761,6 +761,251 @@ await backToList();
     process.exit(0);
   }
 
+  // ── --ui-notes：UI驱动逐笔记收割（Phase 2，平台签名强制后只能让页面自己发请求）──
+  // 底栏设 [D,D] 单日 → 搜索 → 监听 noteList 响应收行 → 翻页 → KoxContentNoteDaily + KoxNote 回填
+  if (process.argv.includes('--ui-notes')) {
+    const sIdx = process.argv.indexOf('--start');
+    const eIdx = process.argv.indexOf('--end');
+    const dEnd0 = eIdx > -1 ? process.argv[eIdx + 1] : new Date(Date.now() - 86400000 + 8 * 3600_000).toISOString().slice(0, 10);
+    const dStart0 = sIdx > -1 ? process.argv[sIdx + 1] : dEnd0;
+    const ndays = [];
+    for (let d = dStart0, g = 0; d <= dEnd0 && g++ < 60; d = new Date(new Date(`${d}T00:00:00Z`).getTime() + 86400000 + 8 * 3600000).toISOString().slice(0, 10)) ndays.push(d);
+    console.log(`[ui-notes] 逐笔记收割 ${dStart0} ~ ${dEnd0}（${ndays.length} 天）；vseller=${vseller}`);
+    // 响应监听：收页面自己签名的 noteList（含分页）
+    let lastNote = null;
+    const seenPages = new Set();
+    let allRows = [];
+    popup.on('response', async (res) => {
+      if (!res.url().includes('creative_center/noteList')) return;
+      try {
+        const j = JSON.parse(await res.text());
+        const b = JSON.parse(res.request().postData() || '{}');
+        const pg = `${b.noteDataStartTime}_${b.noteDataEndTime}_p${b.pageNum}@${b.pageSize}`;
+        lastNote = { start: b.noteDataStartTime, end: b.noteDataEndTime, pageNum: b.pageNum, pageSize: b.pageSize, total: j?.data?.total ?? 0, totalPage: j?.data?.totalPage ?? 0, rows: j?.data?.noteList ?? [] };
+        if (!seenPages.has(pg)) { seenPages.add(pg); allRows.push(...(j?.data?.noteList ?? [])); }
+      } catch {}
+    });
+    const visDateIdxs2 = () => popup.evaluate(() => {
+      const els = [...document.querySelectorAll('input')];
+      return els.map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis && /^\d{4}-\d{2}-\d{2}$/.test(x.v)).map((x) => x.i);
+    }).catch(() => []);
+    const typeInputs2 = async (indexes, val) => {
+      for (const i of indexes) {
+        const inp = popup.locator('input').nth(i);
+        await inp.click({ timeout: 2500 }).catch(() => {});
+        await sleep(250);
+        await inp.press('ControlOrMeta+a').catch(() => {});
+        await inp.type(val).catch(() => {});
+        await inp.press('Enter').catch(() => {});
+        await sleep(600);
+      }
+    };
+    // 底栏预设（触发器=DOM 靠后的那份；弹层选项 scope 在含 近7天 的浮层内）
+    const pickPresetBottom = async (label) => {
+      for (const t of ['自定义', '昨天', '近7天', '近30天', '全部']) {
+        const el = popup.getByText(t, { exact: true }).last();
+        if ((await el.count().catch(() => 0)) && (await el.isVisible().catch(() => false))) { await el.click({ timeout: 2500 }).catch(() => {}); break; }
+      }
+      await sleep(1100);
+      const pop = popup.locator('[class*=popover], [class*=dropdown]').filter({ hasText: '近7天' }).last();
+      await pop.getByText(label, { exact: true }).first().click({ timeout: 2500 }).catch(() => {});
+      await sleep(1000);
+    };
+    // ── DIAG 模式：摸底底栏区间提交 + 分页控件 ──
+    if (process.env.UI_NOTES_DIAG === '1') {
+      const D = ndays[ndays.length - 1];
+      await pickPresetBottom('自定义');
+      const idxs = await visDateIdxs2();
+      console.log(`[DIAG] 可见日期输入 idx=${JSON.stringify(idxs)}`);
+      if (idxs.length >= 2) await typeInputs2([idxs[idxs.length - 2], idxs[idxs.length - 1]], D);
+      await popup.screenshot({ path: path.join(__dirname, 'state', 'ui-notes-diag.png') }).catch(() => {});
+      await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
+      for (let w = 0; w < 20 && !(lastNote && lastNote.start === D); w++) await sleep(1000);
+      console.log(`[DIAG] 搜索后请求: start=${lastNote?.start} end=${lastNote?.end} pageNum=${lastNote?.pageNum} pageSize=${lastNote?.pageSize} total=${lastNote?.total} totalPage=${lastNote?.totalPage}`);
+      if (lastNote?.rows?.length) {
+        const n0 = lastNote.rows[0];
+        console.log(`[DIAG] 行0字段: ${Object.keys(n0).join(',')}`);
+        console.log(`[DIAG] 行0样例: noteId=${n0.noteId} noteTitle=${String(n0.noteTitle).slice(0, 20)} notePublishTime=${n0.notePublishTime} noteData=${JSON.stringify(n0.noteData).slice(0, 200)}`);
+      }
+      // 分页控件盘点
+      const pag = await popup.evaluate(() => {
+        const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+        const els = [...document.querySelectorAll('div,ul,li,span')].filter((e) => /条\/页/.test(e.innerText || '') && vis(e) && (e.innerText || '').length < 120);
+        const pag = els.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length)[0];
+        if (!pag) return { err: 'no pagination text' };
+        const html = pag.parentElement.parentElement.innerHTML.replace(/\s+/g, ' ');
+        return { text: (pag.innerText || '').replace(/\s+/g, ' '), html: html.slice(0, 1500) };
+      }).catch((e) => ({ err: String(e).slice(0, 120) }));
+      console.log(`[DIAG] 分页区: ${JSON.stringify(pag).slice(0, 1600)}`);
+      await browser.close();
+      await prisma.$disconnect();
+      process.exit(0);
+    }
+    const F4 = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n) : 0; };
+    const parsePub4 = (s) => { if (!s) return null; const d = new Date(String(s).replace(' ', 'T') + '+08:00'); return Number.isNaN(d.getTime()) ? null : d; };
+    let okDaysN = 0;
+    for (const day of ndays) {
+      // 1) 底栏设 [D,D]：自定义预设 + 两框打字；请求 end 没跟上则用 昨天 预设兜底（仅 T-1）
+      await pickPresetBottom('自定义');
+      const idxs = await visDateIdxs2();
+      if (idxs.length >= 2) await typeInputs2([idxs[idxs.length - 2], idxs[idxs.length - 1]], day);
+      lastNote = null;
+      seenPages.clear();
+      const baseRows = allRows.length;
+      await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
+      for (let w = 0; w < 20 && !(lastNote && lastNote.start === day); w++) await sleep(1000);
+      let win = lastNote && lastNote.start === day && lastNote.end === day;
+      if (!win && lastNote && lastNote.start === day && lastNote.end !== day) {
+        // end 未提交：重打一次结束框再搜索
+        const idxs2 = await visDateIdxs2();
+        if (idxs2.length >= 1) await typeInputs2([idxs2[idxs2.length - 1]], day);
+        lastNote = null;
+        await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
+        for (let w = 0; w < 20 && !(lastNote && lastNote.start === day); w++) await sleep(1000);
+        win = lastNote && lastNote.start === day && lastNote.end === day;
+      }
+      if (!win) {
+        const yst = new Date(Date.now() - 86400000 + 8 * 3600_000).toISOString().slice(0, 10);
+        if (day === yst) {
+          console.log(`[ui-notes ${day}] 自定义区间未提交(end=${lastNote?.end})，改用昨天预设`);
+          lastNote = null;
+          seenPages.clear();
+          allRows = allRows.slice(0, baseRows);
+          await pickPresetBottom('昨天');
+          await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
+          for (let w = 0; w < 20 && !(lastNote && lastNote.start === day); w++) await sleep(1000);
+          win = lastNote && lastNote.start === day && lastNote.end === day;
+        }
+      }
+      if (!win) { console.log(`[ui-notes ${day}] 区间 [${day},${day}] 始终未生效(start=${lastNote?.start} end=${lastNote?.end})，跳过`); await sleep(1500); continue; }
+      const pageSize = lastNote.pageSize || 10;
+      const total = lastNote.total || 0;
+      const totalPage = Math.max(1, lastNote.totalPage || Math.ceil(total / pageSize));
+      console.log(`[ui-notes ${day}] 单日区间生效 ✓ total=${total} ${pageSize}条/页 共${totalPage}页`);
+      // 2) 翻页收割（点"下一页"直到最后一页；每次点击必须产生新的已签名响应）
+      const nextBtn = popup.locator('[class*=pagination] [class*=next], .d-pagination-next, button:has-text("下一页")').first();
+      for (let pg = 1; pg < totalPage; pg++) {
+        const before = seenPages.size;
+        let advanced = false;
+        for (let tryN = 0; tryN < 2 && !advanced; tryN++) {
+          await nextBtn.click({ timeout: 3000 }).catch(() => {});
+          for (let w = 0; w < 12 && seenPages.size === before; w++) await sleep(1000);
+          advanced = seenPages.size > before;
+          if (!advanced) { await popup.screenshot({ path: path.join(__dirname, 'state', 'ui-notes-next-fail.png') }).catch(() => {}); }
+        }
+        if (!advanced) { console.log(`[ui-notes ${day}] p${pg + 1} 翻页失败，止步`); break; }
+        if (pg % 10 === 0) console.log(`  翻页进度 ${pg + 1}/${totalPage}，累计 ${allRows.length - baseRows} 行`);
+      }
+      const rows = allRows.slice(baseRows);
+      console.log(`[ui-notes ${day}] 收割 ${rows.length}/${total} 行`);
+      if (process.env.UI_NOTES_NOWRITE === '1') { console.log(`[ui-notes ${day}] NOWRITE，不落库`); await sleep(1200); continue; }
+      // 3) KoxContentNoteDaily 逐行 upsert（brandId_noteId_day 唯一，幂等可重跑）
+      const dayDate = new Date(`${day}T00:00:00+08:00`);
+      let noteDaily = 0;
+      for (const n of rows) {
+        const noteId = String(n.noteId ?? '');
+        if (!noteId || !n.noteData) continue;
+        await prisma.koxContentNoteDaily.upsert({
+          where: { brandId_noteId_day: { brandId: BRAND_ID, noteId, day: dayDate } },
+          update: { impNum: F4(n.noteData.impNum), readFeedNum: F4(n.noteData.readFeedNum), engageCnt: F4(n.noteData.engageCnt), followCnt: F4(n.noteData.followCnt), authorName: n.authorName || null, vSellerId: vseller, notePublishTime: parsePub4(n.notePublishTime), isRtbAdver: n.isRtbAdver === 1 },
+          create: { brandId: BRAND_ID, noteId, day: dayDate, impNum: F4(n.noteData.impNum), readFeedNum: F4(n.noteData.readFeedNum), engageCnt: F4(n.noteData.engageCnt), followCnt: F4(n.noteData.followCnt), authorName: n.authorName || null, vSellerId: vseller, notePublishTime: parsePub4(n.notePublishTime), isRtbAdver: n.isRtbAdver === 1 },
+        }).catch(() => {});
+        noteDaily += 1;
+      }
+      okDaysN += 1;
+      console.log(`[ui-notes ${day}] KoxContentNoteDaily 落库 ${noteDaily} 行`);
+      await sleep(1500);
+    }
+    // 4) KoxNote 元数据回填（标题/封面/发布时间/作者/链接/指标；剔官号；占位符优先不覆盖真实值）
+    if (allRows.length && process.env.UI_NOTES_NOWRITE !== '1') {
+      const OFFICIAL_UID = '5cad9d230000000011005d41';
+      const noteRows = allRows.filter((r) => r.noteId && String(r.authorUserId ?? '') !== OFFICIAL_UID);
+      const officialSkipped = allRows.length - noteRows.length;
+      const noteIds = noteRows.map((r) => String(r.noteId));
+      const existing = [];
+      for (let i = 0; i < noteIds.length; i += 20000) {
+        existing.push(...await prisma.koxNote.findMany({ where: { brandId: BRAND_ID, noteId: { in: noteIds.slice(i, i + 20000) } }, select: { id: true, noteId: true, title: true, coverUrl: true, publishTime: true, authorName: true, noteUrl: true, rawJson: true } }).catch(() => []));
+      }
+      const exMap = new Map(existing.map((n) => [n.noteId, n]));
+      const accounts = await prisma.kosAccount.findMany({ where: { brandId: BRAND_ID, status: 'enabled' }, select: { id: true, nickname: true } }).catch(() => []);
+      const acctIdByNick = new Map(accounts.map((a) => [a.nickname, a.id]));
+      let clsFn = null;
+      try { clsFn = require(path.join(ROOT, 'backend', 'dist', 'common', 'note-classify.js')).classifyTeslaNote; } catch {}
+      const numOrUndef = (v) => { const n = Number(v); return Number.isFinite(n) && v !== null && v !== '' ? n : undefined; };
+      const pickMetric = (nd, keys) => { for (const k of keys) { const v = numOrUndef(nd?.[k]); if (v != null) return v; } return undefined; };
+      const metricsOf = (nd) => {
+        if (!nd || typeof nd !== 'object') return null;
+        const m = {
+          exposure: pickMetric(nd, ['impNum', 'impCnt']), views: pickMetric(nd, ['readFeedNum', 'readNum']),
+          likes: pickMetric(nd, ['likeNum', 'likeCnt']), collects: pickMetric(nd, ['favNum', 'collectNum']),
+          comments: pickMetric(nd, ['cmtNum', 'commentNum']), shares: pickMetric(nd, ['shareNum', 'shareCnt']),
+          followCount: pickMetric(nd, ['followCnt', 'followNum']),
+          pmInquiries: pickMetric(nd, ['messageOpenCnt', 'msgConsultNum']), pmOpenings: pickMetric(nd, ['messageDrivingOpenCnt', 'msgOpenNum']),
+          pmLeads: pickMetric(nd, ['msgLeadsNum', 'messageLeadsNum']), formLeads: pickMetric(nd, ['leadsSuccess', 'formSubmitNum']),
+        };
+        return Object.values(m).some((v) => v != null) ? m : null;
+      };
+      let titleFixed = 0, coverFixed = 0, pubFixed = 0, created = 0, metricFixed = 0;
+      const createRowsN = [];
+      const updateOpsN = [];
+      for (const r of noteRows) {
+        const rid = String(r.noteId);
+        const prev = exMap.get(rid);
+        const m = metricsOf(r.noteData);
+        const mData = m ? Object.fromEntries(Object.entries(m).filter(([, v]) => v != null)) : {};
+        const pub = parsePub4(r.notePublishTime);
+        if (!prev) {
+          let cls = null;
+          try { cls = clsFn ? clsFn(r.noteTitle || '') : null; } catch {}
+          createRowsN.push({
+            noteId: rid, brandId: BRAND_ID,
+            title: r.noteTitle || '(聚光笔记)', noteType: 'normal', accountType: 'KOS',
+            accountId: r.authorName ? acctIdByNick.get(r.authorName) ?? null : null,
+            authorName: r.authorName || null,
+            publishTime: pub ?? new Date('2026-01-01T00:00:00+08:00'),
+            isRtbAdver: r.isRtbAdver === 1 ? true : null,
+            noteUrl: r.noteLink || null,
+            coverUrl: r.noteImageUrl ? (String(r.noteImageUrl).startsWith('http://') ? String(r.noteImageUrl).replace('http://', 'https://') : r.noteImageUrl) : null,
+            rawJson: { publish_time_approx: !pub, source: 'content_manage_ui' },
+            statDate: pub ?? new Date('2026-01-01T00:00:00+08:00'),
+            category: cls?.category ?? null, modelTag: cls?.modelTag ?? null,
+            ...mData,
+          });
+          created += 1;
+          continue;
+        }
+        const data = {};
+        const ph = !prev.title || PLACEHOLDER_TITLES.has(prev.title);
+        if (r.noteTitle && ph) { data.title = r.noteTitle; titleFixed += 1; }
+        if (r.noteImageUrl && !prev.coverUrl) {
+          data.coverUrl = String(r.noteImageUrl).startsWith('http://') ? String(r.noteImageUrl).replace('http://', 'https://') : r.noteImageUrl;
+          coverFixed += 1;
+        }
+        if (pub && (!prev.publishTime || Math.abs(pub.getTime() - prev.publishTime.getTime()) > 60000)) {
+          data.publishTime = pub;
+          const raw = { ...(prev.rawJson ?? {}) };
+          delete raw.publish_time_approx;
+          data.rawJson = raw;
+          pubFixed += 1;
+        }
+        if (r.authorName && !prev.authorName) data.authorName = r.authorName;
+        if (r.noteLink && !prev.noteUrl) data.noteUrl = r.noteLink;
+        for (const [k, v] of Object.entries(mData)) { if (v != null && prev[k] !== v) { data[k] = v; metricFixed += 1; } }
+        if (Object.keys(data).length) updateOpsN.push(prisma.koxNote.update({ where: { id: prev.id }, data }));
+      }
+      for (let i = 0; i < createRowsN.length; i += 500) await prisma.koxNote.createMany({ data: createRowsN.slice(i, i + 500) }).catch((e) => console.log(`createMany失败: ${String(e).slice(0, 100)}`));
+      for (let i = 0; i < updateOpsN.length; i += 200) await prisma.$transaction(updateOpsN.slice(i, i + 200), { timeout: 120000, maxWait: 20000 }).catch((e) => console.log(`事务失败: ${String(e).slice(0, 100)}`));
+      console.log(`[ui-notes] KoxNote: 剔官号 ${officialSkipped}；新建 ${created}；标题 ${titleFixed}/封面 ${coverFixed}/发布时间 ${pubFixed}；指标 ${metricFixed}`);
+      await prisma.sparkSyncLog.create({
+        data: { brandId: BRAND_ID, syncType: 'juguang_content', statDate: new Date(), fetched: allRows.length, upserted: created + titleFixed + coverFixed + pubFixed + metricFixed, message: `ui-notes(UI驱动逐笔) rows ${allRows.length} (official ${officialSkipped}), created ${created}, title ${titleFixed}, cover ${coverFixed}, pub ${pubFixed}, metrics ${metricFixed}` },
+      }).catch(() => {});
+    }
+    console.log(`[ui-notes] 完成：${okDaysN}/${ndays.length} 天`);
+    await browser.close();
+    await prisma.$disconnect();
+    process.exit(0);
+  }
+
   // ── PROBE_PATCH=1：双patch验证——劫持页面签名栈为我们的请求体签名(过406的关键实验) ──
   if (process.env.PROBE_PATCH === '1') {
     const testBody = {
