@@ -593,10 +593,13 @@ await backToList();
       } catch {}
     });
     const setDateInput = async (input, val) => {
-      try { await input.fill(val, { timeout: 2500 }); return true; } catch {}
-      await input.click({ timeout: 3000 }).catch(() => {});
-      await input.press('ControlOrMeta+a').catch(() => {});
-      await input.type(val).catch(() => {});
+      let ok = false;
+      try { await input.fill(val, { timeout: 2500 }); ok = true; } catch {}
+      if (!ok) {
+        await input.click({ timeout: 3000 }).catch(() => {});
+        await input.press('ControlOrMeta+a').catch(() => {});
+        await input.type(val).catch(() => {});
+      }
       await input.press('Enter').catch(() => {});
       return (await input.inputValue().catch(() => '')) === val;
     };
@@ -619,7 +622,7 @@ await backToList();
       const qBtns = await popup.evaluate(() => [...document.querySelectorAll('button, [role=button], .ant-btn, a')].filter((e) => !!(e.offsetWidth || e.offsetHeight)).map((e) => (e.textContent || '').replace(/\s+/g, '').slice(0, 12)).filter(Boolean)).catch(() => []);
       console.log(`[ui-stat ${day}] 输入S=${okS}(${valS}) E=${okE}(${valE}) 可见按钮=${JSON.stringify([...new Set(qBtns)])}`);
       let clicked = false;
-      try { await popup.getByText('查询', { exact: true }).first().click({ timeout: 4000 }); clicked = true; } catch { try { await popup.getByRole('button', { name: /查\s*询/ }).first().click({ timeout: 3000 }); clicked = true; } catch {} }
+      try { await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }); clicked = true; } catch { try { await popup.getByRole('button', { name: /搜\s*索/ }).first().click({ timeout: 3000 }); clicked = true; } catch {} }
       for (let w = 0; w < 25 && !(lastResp && lastResp.day === day); w++) await sleep(1000);
       const got = lastResp && lastResp.day === day;
       console.log(`[ui-stat ${day}] 点击=${clicked} 响应=${got ? `total=${lastResp.total}` : (lastResp ? `day错配=${lastResp.day}` : '无')} API波动=${JSON.stringify(apiPosts.slice(0, 8))}`);
