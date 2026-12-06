@@ -572,15 +572,12 @@ await backToList();
   }
   console.log('[2] 商业内容管理页 OK');
 
-  // ── PROBE_SIGN=1：探测页面签名函数(_webmsxyw 等)，用它给自定义 noteList 请求签名并验证 ──
+  // ── PROBE_SIGN=1：捕获页面真实 noteList 请求(头+体)，验证原样复放/改体复放是否过 406 ──
   if (process.env.PROBE_SIGN === '1') {
-    // 1) 重载页面捕获真实请求里的 x-s-common
-    let xsCommon = '';
-    let b3 = '';
+    let captured = null;
     popup.on('request', (req) => {
-      if (!xsCommon && /ad\.xiaohongshu\.com\/api\//.test(req.url()) && req.method() === 'POST') {
-        const h = req.headers();
-        if (h['x-s-common']) { xsCommon = h['x-s-common']; b3 = h['x-b3-traceid'] || ''; }
+      if (!captured && req.url().includes('creative_center/noteList') && req.method() === 'POST') {
+        try { captured = { headers: req.headers(), body: req.postData() || '' }; } catch {}
       }
     });
     await popup.reload({ waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
@@ -590,46 +587,35 @@ await backToList();
       if (await btn.count().catch(() => 0)) { await btn.click({ timeout: 2000 }).catch(() => {}); await sleep(500); }
     }
     await sleep(3000);
-    console.log(`[PROBE_SIGN] x-s-common 捕获: ${xsCommon ? xsCommon.slice(0, 60) + `...(len ${xsCommon.length})` : '未捕获'} b3=${b3}`);
-    // 2) 组合签名请求
-    const out = await popup.evaluate(async ({ vseller, xsCommon, b3 }) => {
-      const url = '/api/leona/creative_center/noteList';
-      const mkBody = (day) => ({
-        brandUserId: vseller, reportBrandUserId: vseller,
-        noteContentTypeList: [], noteType: 0, spuIdList: [], tagIdList: [], recIdList: [],
-        noteDataStartTime: day, noteDataEndTime: day,
-        notePublishTimeStart: '2026-11-01', notePublishTimeEnd: '2026-12-06',
-        fansNumAccumLower: null, fansNumAccumUpper: null, ownOrderNote: false,
-        staffLabelList: [], staffCountry: [], staffProvince: [], staffCity: [],
-        pageNum: 1, pageSize: 10, sortDirect: '', sortColumn: '', noteCustomType: 0,
-      });
-      const call = async (day, useCommon) => {
-        const body = mkBody(day);
-        const sig = window._webmsxyw(url, JSON.stringify(body));
-        const headers = {
-          'Content-Type': 'application/json;charset=UTF-8',
-          'v-seller-id': vseller,
-          accept: 'application/json, text/plain, */*',
-          'x-s': sig['X-s'] || sig['x-s'],
-          'x-t': String(sig['X-t'] || sig['x-t']),
-        };
-        if (useCommon && xsCommon) { headers['x-s-common'] = xsCommon; if (b3) headers['x-b3-traceid'] = b3; }
-        const res = await fetch('https://ad.xiaohongshu.com' + url, { method: 'POST', credentials: 'include', headers, body: JSON.stringify(body) });
+    if (!captured) { console.log('[PROBE_SIGN] 未捕获 noteList 请求'); await browser.close(); process.exit(1); }
+    const passHeaders = {};
+    for (const [k, v] of Object.entries(captured.headers)) {
+      if (!/^(cookie|content-length|:|host|connection|accept-encoding)$/i.test(k)) passHeaders[k] = v;
+    }
+    console.log(`[PROBE_SIGN] 捕获体: ${captured.body.slice(0, 200)}`);
+    const out = await popup.evaluate(async ({ passHeaders, body }) => {
+      const url = 'https://ad.xiaohongshu.com/api/leona/creative_center/noteList';
+      const call = async (b) => {
+        const res = await fetch(url, { method: 'POST', credentials: 'include', headers: passHeaders, body: b });
         const t = await res.text().catch(() => '');
-        return { status: res.status, head: t.slice(0, 260) };
+        let total = null; try { total = JSON.parse(t)?.data?.total ?? null; } catch {}
+        return { status: res.status, total, head: t.slice(0, 120) };
       };
-      const noCommon = await call('2026-12-04', false);
-      const withCommon = await call('2026-12-04', true);
-      const dayOld = await call('2026-12-01', true);
-      return { noCommon, withCommon, dayOld };
-    }, { vseller, xsCommon, b3 }).catch((e) => ({ evalErr: String(e).slice(0, 300) }));
-    console.log(`[PROBE_SIGN] 无common: ${JSON.stringify(out.noCommon)}`);
-    console.log(`[PROBE_SIGN] 带common(12-04): ${JSON.stringify(out.withCommon)}`);
-    console.log(`[PROBE_SIGN] 带common(12-01): ${JSON.stringify(out.dayOld)}`);
+      const exact = await call(body);
+      const b2 = JSON.parse(body); b2.pageNum = 2;
+      const page2 = await call(JSON.stringify(b2));
+      const b3 = JSON.parse(body); b3.noteDataStartTime = '2026-12-01'; b3.noteDataEndTime = '2026-12-01';
+      const dayChg = await call(JSON.stringify(b3));
+      return { exact, page2, dayChg };
+    }, { passHeaders, body: captured.body }).catch((e) => ({ evalErr: String(e).slice(0, 300) }));
+    console.log(`[PROBE_SIGN] 原样复放: ${JSON.stringify(out.exact)}`);
+    console.log(`[PROBE_SIGN] 改pageNum=2: ${JSON.stringify(out.page2)}`);
+    console.log(`[PROBE_SIGN] 改日期12-01: ${JSON.stringify(out.dayChg)}`);
     await browser.close();
     await prisma.$disconnect();
     process.exit(0);
   }
+
 
 
   if (process.env.PROBE_RAW === '1') {
