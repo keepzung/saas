@@ -572,6 +572,44 @@ await backToList();
   }
   console.log('[2] 商业内容管理页 OK');
 
+  // ── PROBE_RAW=1：转储 noteList 原始响应 + 抓页面自身 XHR + 截图，诊断"接口致盲" ──
+  if (process.env.PROBE_RAW === '1') {
+    const xhrLog = [];
+    popup.on('response', async (res) => {
+      try {
+        if (res.url().includes('/api/') && /note|creative|leona/.test(res.url())) {
+          const t = await res.text().catch(() => '');
+          xhrLog.push({ url: res.url().replace('https://ad.xiaohongshu.com', ''), status: res.status(), head: t.slice(0, 260) });
+        }
+      } catch {}
+    });
+    const raw = await popup.evaluate(async ({ vseller }) => {
+      const res = await fetch('https://ad.xiaohongshu.com/api/leona/creative_center/noteList', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          brandUserId: vseller, reportBrandUserId: vseller,
+          noteContentTypeList: [], noteType: 0, spuIdList: [], tagIdList: [], recIdList: [],
+          noteDataStartTime: '2026-12-01', noteDataEndTime: '2026-12-01',
+          notePublishTimeStart: '2026-11-01', notePublishTimeEnd: '2026-12-06',
+          pageNum: 1, pageSize: 10, sortDirect: '', sortColumn: '', noteCustomType: 0,
+        }),
+      });
+      const t = await res.text().catch(() => '');
+      return { status: res.status, ct: res.headers.get('content-type'), head: t.slice(0, 500) };
+    }, { vseller }).catch((e) => ({ status: -1, ct: '', head: String(e).slice(0, 300) }));
+    console.log(`[PROBE_RAW] 手动裸调 day=2026-12-01 HTTP ${raw.status} content-type=${raw.ct}\n[PROBE_RAW] ${raw.head}`);
+    await sleep(6000); // 留时间给页面自身 XHR
+    console.log(`[PROBE_RAW] 页面自身相关 XHR ${xhrLog.length} 个:`);
+    for (const x of xhrLog.slice(0, 6)) console.log(`  HTTP ${x.status} ${x.url}\n  ${x.head}`);
+    await popup.screenshot({ path: path.join(__dirname, 'state', 'probe-raw-manage.png') }).catch(() => {});
+    console.log('[PROBE_RAW] 截图 state/probe-raw-manage.png');
+    await browser.close();
+    await prisma.$disconnect();
+    process.exit(0);
+  }
+
   // ── --stat-direct：按日口径走「直达入口」拉合计行+逐笔记行 ──
   // 2026-12-03 背景：子账户列表跳转路径被平台风控连续拦截（未进入商业内容管理），
   // 而本直达入口畅通；两条路调的是同一个 creative_center/noteList 接口，
