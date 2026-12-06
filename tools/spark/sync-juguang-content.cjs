@@ -722,8 +722,8 @@ await backToList();
       const zRead = num(strip.match(/自然阅读[^\d]{0,8}([\d,]+)/)?.[1]);
       const tImp = num(strip.match(/(?:推广曝光|付费曝光)[^\d]{0,8}([\d,]+)/)?.[1]);
       const tRead = num(strip.match(/(?:推广阅读|付费阅读)[^\d]{0,8}([\d,]+)/)?.[1]);
-      // 自然/推广不在卡片区时，用底栏 [D,今日]-[D+1,今日] 差分补
-      let zImpF = zImp, zReadF = zRead, tImpF = tImp, tReadF = tRead;
+      // 自然/推广与关注量不在卡片区（卡片区仅曝光/阅读/阅读率/互动 4 张）——用底栏 [D,今日]-[D+1,今日] 差分补
+      let zImpF = zImp, zReadF = zRead, tImpF = tImp, tReadF = tRead, followF = follow;
       if (!zImpF && !tImpF) {
         const nextDay = new Date(new Date(`${day}T00:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10);
         const a = await fireQ(day);
@@ -733,22 +733,23 @@ await backToList();
           zReadF = F3(a.stat.ziranReadCnt) - F3(b.stat.ziranReadCnt);
           tImpF = F3(a.stat.tuiguangImpCnt) - F3(b.stat.tuiguangImpCnt);
           tReadF = F3(a.stat.tuiguangReadCnt) - F3(b.stat.tuiguangReadCnt);
+          followF = F3(a.stat.followCnt) - F3(b.stat.followCnt);
         }
         // 顶栏被底栏操作重置为打字值——下一轮循环会重打，无碍
       }
       await popup.screenshot({ path: path.join(__dirname, 'state', `ui-stat-${day}.png`) }).catch(() => {});
-      console.log(`[ui-stat ${day}] strip=${strip.slice(0, 300)}\n[ui-stat ${day}] 解析=${noteN}篇/${imp}曝光/${read}阅读/${engage}互动/${follow}关注 自然${zImpF}/${zReadF} 推广${tImpF}/${tReadF}`);
+      console.log(`[ui-stat ${day}] strip=${strip.slice(0, 300)}\n[ui-stat ${day}] 解析=${noteN}篇/${imp}曝光/${read}阅读/${engage}互动/${followF}关注 自然${zImpF}/${zReadF} 推广${tImpF}/${tReadF}`);
       if (process.env.UI_STAT_NOWRITE === '1') { console.log(`[ui-stat ${day}] NOWRITE 标定模式，不落库`); await sleep(1200); continue; }
       if (!imp && !read) { console.log(`[ui-stat ${day}] strip 无有效数字，跳过落库`); await sleep(1500); continue; }
       const dayDate = new Date(`${day}T00:00:00+08:00`);
-      const vals = { impNum: imp, readFeedNum: read, engageCnt: engage, followCnt: follow, noteNum: noteN, ziranImpCnt: zImpF, ziranReadCnt: zReadF, tuiguangImpCnt: tImpF, tuiguangReadCnt: tReadF, vSellerName: TARGET };
+      const vals = { impNum: imp, readFeedNum: read, engageCnt: engage, followCnt: followF, noteNum: noteN, ziranImpCnt: zImpF, ziranReadCnt: zReadF, tuiguangImpCnt: tImpF, tuiguangReadCnt: tReadF, vSellerName: TARGET };
       await prisma.koxContentStatDaily.upsert({
         where: { brandId_day_vSellerId: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller } },
         update: vals,
         create: { brandId: BRAND_ID, day: dayDate, vSellerId: vseller, ...vals },
       }).catch((e) => console.log(`[ui-stat ${day}] upsert失败: ${String(e).slice(0, 120)}`));
       okDays += 1;
-      console.log(`[ui-stat ${day}] 合计落库: ${noteN}篇/${imp}曝光/${read}阅读/${engage}互动/${follow}关注`);
+      console.log(`[ui-stat ${day}] 合计落库: ${noteN}篇/${imp}曝光/${read}阅读/${engage}互动/${followF}关注`);
       await sleep(1500);
     }
     await prisma.sparkSyncLog.create({
