@@ -975,6 +975,40 @@ await backToList();
       await prisma.$disconnect();
       process.exit(0);
     }
+    // ── DIAG5：p173 跳页卡死定向排查——全量请求/响应日志 + 对照跳 p50 ──
+    if (process.env.UI_NOTES_DIAG === '5') {
+      // 前置：页大小30 + 搜索出表格
+      const sel5 = popup.getByText('条/页').first();
+      if (await sel5.count().catch(() => 0)) {
+        await sel5.click({ timeout: 2500 }).catch(() => {});
+        await sleep(1200);
+        const opt5 = popup.locator('[class*=popover], [class*=dropdown]').filter({ hasText: '30 条/页' }).last().getByText('30 条/页', { exact: false }).first();
+        if (await opt5.count().catch(() => 0)) await opt5.click({ timeout: 2500 }).catch(() => {});
+        await sleep(1500);
+      }
+      lastNote = null;
+      await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
+      for (let w = 0; w < 20 && !lastNote; w++) await sleep(1000);
+      console.log(`[DIAG5] 前置就绪: pageSize=${lastNote?.pageSize} totalPage=${lastNote?.totalPage}`);
+      const reqsLog = [];
+      popup.on('request', (rq) => { if (rq.url().includes('creative_center/noteList')) reqsLog.push(`>${rq.method()} body=${(rq.postData() || '').match(/"pageNum":(\d+),"pageSize":(\d+)/)?.[0]}`); });
+      popup.on('response', async (rs) => { if (rs.url().includes('creative_center/noteList')) reqsLog.push(`<status=${rs.status()} head=${(await rs.text().catch(() => '')).slice(0, 80)}`); });
+      const jump2 = popup.locator('[class*=pagination] input, [class*=jump] input').first();
+      const tryJump = async (label, target) => {
+        reqsLog.length = 0;
+        await jump2.click({ timeout: 2500 }).catch(() => {});
+        await jump2.fill(String(target)).catch(() => {});
+        await jump2.press('Enter').catch(() => {});
+        await sleep(9000);
+        console.log(`[DIAG5] ${label} 跳${target}: ${JSON.stringify(reqsLog)} 页面显示=${await popup.evaluate(() => (document.body.innerText.match(/(\d+) \/ \d+ 页/) || [])[0] ?? '?').catch(() => '?')}`);
+        await popup.screenshot({ path: path.join(__dirname, 'state', `ui-notes-diag5-${label}.png`) }).catch(() => {});
+      };
+      await tryJump('ctrl50', 50);
+      await tryJump('target173', 173);
+      await browser.close();
+      await prisma.$disconnect();
+      process.exit(0);
+    }
     const F4 = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n) : 0; };
     const parsePub4 = (s) => { if (!s) return null; const d = new Date(String(s).replace(' ', 'T') + '+08:00'); return Number.isNaN(d.getTime()) ? null : d; };
     // ── 主流程（12-06 定论）：表格按 dateKey(最新数据日)倒序、行不受窗口过滤、结束日期框不可提交、
