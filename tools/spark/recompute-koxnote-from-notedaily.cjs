@@ -16,7 +16,8 @@ const ci = process.argv.indexOf('--cutoff');
 const CUTOFF = ci > -1 ? process.argv[ci + 1] : '2026-12-03';
 
 (async () => {
-  const bucketExpr = `(t.${CUTOFF.slice(0, 4)} || '-' || ${Number(CUTOFF.slice(5, 7)) - 1}::text || '-' || lpad(${Number(CUTOFF.slice(8, 10))}::text, 2, '0') || ' 16:00+00')`;
+  // cutoff=北京日 D → 该日 00:00(+08) 对应的 UTC 桶字面量（day 列为 naive UTC timestamp）
+  const bucketExpr = `('${CUTOFF} 16:00:00'::timestamp)`;
   const report = await prisma.$queryRawUnsafe(`
     SELECT count(*)::int AS notes,
            COALESCE(sum(s.imp), 0)::bigint AS imp_add,

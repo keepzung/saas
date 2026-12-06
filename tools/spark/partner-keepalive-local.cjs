@@ -141,6 +141,14 @@ async function main() {
       return;
     }
 
+    // SILENT=1: 静默对照实验模式 — cookie 只存本地给探活器, 不推送/不触发/不自动拉数
+    if (process.env.SILENT) {
+      fs.writeFileSync(path.join(__dirname, 'state', 'partner-silent-cookie.txt'), cookieStr, 'utf8');
+      log('[keepalive-local] SILENT 实验: cookie 已存本地, 未推送未触发 (服务器完全不碰会话)');
+      await ctx.close();
+      process.exit(0);
+    }
+
     // SSH 推送生产库 (cookie 走 stdin, 不落盘)
     const push = spawnSync(
       'ssh',
@@ -154,26 +162,18 @@ async function main() {
     }
     log('[keepalive-local] 推送成功:', String(push.stdout || '').trim().slice(0, 200));
 
-    // 顺手触发一次同步 (失败不影响保活本身)
-    const sync = spawnSync(
-      'ssh',
-      ['-o', 'BatchMode=yes', SSH_HOST, 'cd /opt/saas/tools && node trigger-sync.cjs all 6'],
-      { encoding: 'utf8', timeout: 240000 },
-    );
-    log(`[keepalive-local] 同步触发: ${sync.status === 0 ? 'ok' : `rc=${sync.status}`}`);
-
-    // 登录即拉数（完整版）：partner 会话寿命短（实测 ~0.5-2h 且越来越短），轻活优先——
-    // 先 stat-daily（发布数，T-7 已存在天跳过，~10 分钟）再 sync-juguang（标准投全窗，~20 分钟），
-    // 确保最易缺的发布数在会话死前落库。服务器 nohup 顺序执行，本脚本不等结果直接退出
+    // 登录即全量落库（2026-11-02 定稿）：触发服务器端编排器 pull-t1-after-login.sh——
+    // 等平台出数(轻探针,记录每日出数时间) → 特斯拉(发布数/KoxNote元数据/投放主表/投放明细) → MDD 四步链。
+    // 全程 NO_RELOGIN=1，服务器端不再有任何账密自动重登。nohup 后台跑，本脚本不等结果直接退出
     const pull = spawnSync(
       'ssh',
       [
         '-o', 'BatchMode=yes', SSH_HOST,
-        `nohup bash -c 'cd /opt/saas/tools/spark && /usr/local/bin/node sync-juguang-content.cjs --stat-daily --start \$(date -d "7 days ago" +%F) --end \$(date +%F) >> /opt/saas/logs/juguang-content-stat.log 2>&1; /usr/local/bin/node sync-juguang.cjs >> /opt/saas/logs/juguang-sync.log 2>&1' >/dev/null 2>&1 & echo pull-launched`,
+        `nohup /opt/saas/deploy/pull-t1-after-login.sh >/dev/null 2>&1 & echo pull-launched`,
       ],
       { encoding: 'utf8', timeout: 30000 },
     );
-    log(`[keepalive-local] 登录即拉数(标准投+发布数): ${/pull-launched/.test(String(pull.stdout)) ? '已启动' : `启动失败 ${String(pull.stderr || '').slice(0, 100)}`}`);
+    log(`[keepalive-local] 登录即全量落库(pull-t1): ${/pull-launched/.test(String(pull.stdout)) ? '已启动' : `启动失败 ${String(pull.stderr || '').slice(0, 100)}`}`);
     await ctx.close();
     process.exit(0);
   } catch (e) {
