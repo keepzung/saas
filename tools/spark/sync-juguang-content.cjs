@@ -589,7 +589,7 @@ await backToList();
       try {
         const j = JSON.parse(await res.text());
         const reqDay = (res.request().postData() || '').match(/noteDataStartTime":"(\d{4}-\d{2}-\d{2})/)?.[1] ?? null;
-        lastResp = { day: reqDay, stat: j?.data?.noteStatData ?? null, total: j?.data?.total ?? 0 };
+        lastResp = { day: reqDay, stat: j?.data?.noteStatData ?? null, total: j?.data?.total ?? 0, body: (res.request().postData() || '').replace(/"/g, "'").slice(0, 700) };
       } catch {}
     });
     const setDateRange = async (si, ei, val) => {
@@ -629,7 +629,7 @@ await backToList();
       for (let w = 0; w < 25 && !(lastResp && lastResp.day === day); w++) await sleep(1000);
       const got = lastResp && lastResp.day === day;
       console.log(`[ui-stat ${day}] 输入=${typed} 响应=${got ? `total=${lastResp.total}` : (lastResp ? `day错配=${lastResp.day}` : '无')} stat=${got && lastResp.stat ? JSON.stringify(lastResp.stat).slice(0, 900) : '-'}`);
-      if (process.env.UI_STAT_NOWRITE === '1') { console.log(`[ui-stat ${day}] NOWRITE 标定模式，不落库`); await sleep(1200); continue; }
+      if (process.env.UI_STAT_NOWRITE === '1') { console.log(`[ui-stat ${day}] NOWRITE 标定模式，不落库\n  请求体=${got ? lastResp.body : '-'}`); await sleep(1200); continue; }
       if (got && lastResp.stat) {
         const s = lastResp.stat;
         const dayDate = new Date(`${day}T00:00:00+08:00`);
