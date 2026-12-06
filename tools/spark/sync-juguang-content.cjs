@@ -572,37 +572,46 @@ await backToList();
   }
   console.log('[2] 商业内容管理页 OK');
 
-  // ── PROBE_RAW=1：转储 noteList 原始响应 + 抓页面自身 XHR + 截图，诊断"接口致盲" ──
+  // ── PROBE_RAW=1：抓页面自身 API 报文（重载+全量监听），定位 406 后平台真实使用的数据接口 ──
   if (process.env.PROBE_RAW === '1') {
-    const xhrLog = [];
-    popup.on('response', async (res) => {
-      try {
-        if (res.url().includes('/api/') && /note|creative|leona/.test(res.url())) {
-          const t = await res.text().catch(() => '');
-          xhrLog.push({ url: res.url().replace('https://ad.xiaohongshu.com', ''), status: res.status(), head: t.slice(0, 260) });
-        }
-      } catch {}
+    const reqs = [];
+    popup.on('request', (req) => {
+      const u = req.url();
+      if (/ad\.xiaohongshu\.com\/(api|edith)\//.test(u) && req.method() === 'POST') {
+        try { reqs.push({ url: u, headers: req.headers(), body: (req.postData() || '').slice(0, 400) }); } catch {}
+      }
     });
-    const raw = await popup.evaluate(async ({ vseller }) => {
-      const res = await fetch('https://ad.xiaohongshu.com/api/leona/creative_center/noteList', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          brandUserId: vseller, reportBrandUserId: vseller,
-          noteContentTypeList: [], noteType: 0, spuIdList: [], tagIdList: [], recIdList: [],
-          noteDataStartTime: '2026-12-01', noteDataEndTime: '2026-12-01',
-          notePublishTimeStart: '2026-11-01', notePublishTimeEnd: '2026-12-06',
-          pageNum: 1, pageSize: 10, sortDirect: '', sortColumn: '', noteCustomType: 0,
-        }),
-      });
-      const t = await res.text().catch(() => '');
-      return { status: res.status, ct: res.headers.get('content-type'), head: t.slice(0, 500) };
-    }, { vseller }).catch((e) => ({ status: -1, ct: '', head: String(e).slice(0, 300) }));
-    console.log(`[PROBE_RAW] 手动裸调 day=2026-12-01 HTTP ${raw.status} content-type=${raw.ct}\n[PROBE_RAW] ${raw.head}`);
-    await sleep(6000); // 留时间给页面自身 XHR
-    console.log(`[PROBE_RAW] 页面自身相关 XHR ${xhrLog.length} 个:`);
-    for (const x of xhrLog.slice(0, 6)) console.log(`  HTTP ${x.status} ${x.url}\n  ${x.head}`);
+    const respLog = [];
+    popup.on('response', async (res) => {
+      const u = res.url();
+      if (/ad\.xiaohongshu\.com\/(api|edith)\//.test(u) && res.request().method() === 'POST') {
+        const t = await res.text().catch(() => '');
+        respLog.push({ url: u, status: res.status(), head: t.slice(0, 500) });
+      }
+    });
+    await popup.reload({ waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    await sleep(4000);
+    for (const label of ['已读', '我知道了', '暂时忽略']) {
+      const btn = popup.getByText(label, { exact: true }).first();
+      if (await btn.count().catch(() => 0)) { await btn.click({ timeout: 2000 }).catch(() => {}); await sleep(500); }
+    }
+    await sleep(9000);
+    console.log(`[PROBE_RAW] POST 请求 ${reqs.length} 个 / 响应 ${respLog.length} 个`);
+    const byUrl = new Map();
+    for (const r of respLog) byUrl.set(r.url, r);
+    for (const [url, r] of byUrl) {
+      const short = url.replace('https://ad.xiaohongshu.com', '').slice(0, 120);
+      console.log(`  [${r.status}] ${short}\n  resp: ${r.head.replace(/\s+/g, ' ').slice(0, 300)}`);
+    }
+    // 打印含 note 关键字的成功请求的完整请求头与请求体（复放模板）
+    for (const q of reqs) {
+      if (!/note|creative|kos|content/i.test(q.url)) continue;
+      const st = byUrl.get(q.url)?.status;
+      if (st !== 200) continue;
+      console.log(`  [复放模板 ${st}] ${q.url.replace('https://ad.xiaohongshu.com', '')}`);
+      console.log(`  headers: ${JSON.stringify(q.headers)}`);
+      console.log(`  body: ${q.body}`);
+    }
     await popup.screenshot({ path: path.join(__dirname, 'state', 'probe-raw-manage.png') }).catch(() => {});
     console.log('[PROBE_RAW] 截图 state/probe-raw-manage.png');
     await browser.close();
