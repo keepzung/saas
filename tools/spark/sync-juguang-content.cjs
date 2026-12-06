@@ -1097,6 +1097,7 @@ await backToList();
     const fpIdx = process.argv.indexOf('--from-page');
     const fromPage = fpIdx > -1 && /^\d+$/.test(process.argv[fpIdx + 1] ?? '') ? Math.max(2, Number(process.argv[fpIdx + 1])) : 2;
     const progressFile = path.join(__dirname, 'state', 'ui-notes-progress.txt');
+    let pace = 2500; // 自适应限速：触发限频后切 6000ms
     if (fromPage > 2) console.log(`[ui-notes] 分段续跑：从 p${fromPage} 开始`);
     for (let pg = fromPage; pg <= totalPage; pg++) {
       let advanced = false;
@@ -1108,13 +1109,18 @@ await backToList();
         for (let w = 0; w < 12 && seenPages.size === before; w++) await sleep(1000);
         advanced = seenPages.size > before;
         if (!advanced) {
-          console.log(`[ui-notes] p${pg} 跳页未响应(attempt${attempt + 1})，截图+清弹窗+搜索重置`);
+          // 12-06 实证：连续快速跳页~170次后平台限频（歇~10分钟自愈）——冷却而非连环重试
+          const coolMin = 8 + attempt * 4;
+          console.log(`[ui-notes] p${pg} 跳页未响应(attempt${attempt + 1})，冷却 ${coolMin} 分钟（限频疑云），pace=${pace}ms`);
           await popup.screenshot({ path: path.join(__dirname, 'state', `ui-notes-jump-fail-p${pg}.png`) }).catch(() => {});
-          await dismissAdModals(popup);
-          await sleep(2000);
-          lastNote = null;
-          await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
-          for (let w = 0; w < 15 && !lastNote; w++) await sleep(1000);
+          await sleep(coolMin * 60000);
+          pace = 6000; // 冷却后永久切慢节奏，降低再次触限概率
+          if (attempt >= 1) {
+            await dismissAdModals(popup);
+            lastNote = null;
+            await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
+            for (let w = 0; w < 15 && !lastNote; w++) await sleep(1000);
+          }
         }
       }
       if (!advanced) { console.log(`[ui-notes] p${pg} 跳页失败×3，止步（progress=${pg - 1}）`); break; }
@@ -1122,6 +1128,7 @@ await backToList();
       pending.push(...(lastNote?.rows ?? []));
       if (pending.length >= 300 && process.env.UI_NOTES_NOWRITE !== '1') { flushed += await flushRows(pending); pending = []; }
       if (pg % 25 === 0) console.log(`  跳页进度 ${pg}/${totalPage}，累计 ${allRows.length} 行，已落库 ${flushed}`);
+      await sleep(pace);
     }
     if (process.env.UI_NOTES_NOWRITE !== '1') flushed += await flushRows(pending);
     const rows = allRows;
