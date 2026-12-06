@@ -914,6 +914,41 @@ await backToList();
       await prisma.$disconnect();
       process.exit(0);
     }
+    // ── DIAG3：页大小30 + 排序键/noteData语义判定 + 翻页验证 ──
+    if (process.env.UI_NOTES_DIAG === '3') {
+      const setSize30 = async () => {
+        const sel = popup.getByText('条/页').first();
+        if (!(await sel.count().catch(() => 0))) return false;
+        await sel.click({ timeout: 2500 }).catch(() => {});
+        await sleep(1200);
+        const opt = popup.locator('[class*=popover], [class*=dropdown]').filter({ hasText: '30 条/页' }).last().getByText('30 条/页', { exact: false }).first();
+        if (!(await opt.count().catch(() => 0))) return false;
+        await opt.click({ timeout: 2500 }).catch(() => {});
+        await sleep(1500);
+        return true;
+      };
+      console.log(`[DIAG3] 页大小调30: ${await setSize30()}`);
+      lastNote = null;
+      seenPages.clear();
+      allRows = [];
+      await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
+      for (let w = 0; w < 20 && !lastNote; w++) await sleep(1000);
+      console.log(`[DIAG3] p1: pageSize=${lastNote?.pageSize} total=${lastNote?.total} totalPage=${lastNote?.totalPage}`);
+      const dumpRows = (rs) => rs.map((r) => `${String(r.notePublishTime).slice(0, 10)}→dk${r.noteData?.dateKey ?? '无'} imp=${r.noteData?.impNum ?? '?'}`).join(' | ');
+      console.log(`[DIAG3] p1行: ${dumpRows(lastNote?.rows ?? [])}`);
+      // 翻页验证 ×2
+      const nextBtn = popup.locator('[class*=pagination] [class*=next], .d-pagination-next, button:has-text("下一页")').first();
+      for (let pg = 2; pg <= 3; pg++) {
+        const before = seenPages.size;
+        await nextBtn.click({ timeout: 3000 }).catch(() => {});
+        for (let w = 0; w < 12 && seenPages.size === before; w++) await sleep(1000);
+        console.log(`[DIAG3] 翻到p${pg}: ${seenPages.size > before ? 'ok' : '失败'} pageNum=${lastNote?.pageNum} 行: ${dumpRows((lastNote?.rows ?? []).slice(0, 8))}`);
+      }
+      await popup.screenshot({ path: path.join(__dirname, 'state', 'ui-notes-diag3.png') }).catch(() => {});
+      await browser.close();
+      await prisma.$disconnect();
+      process.exit(0);
+    }
     const F4 = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n) : 0; };
     const parsePub4 = (s) => { if (!s) return null; const d = new Date(String(s).replace(' ', 'T') + '+08:00'); return Number.isNaN(d.getTime()) ? null : d; };
     let okDaysN = 0;
