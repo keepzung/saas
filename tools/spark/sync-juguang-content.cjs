@@ -611,6 +611,13 @@ await backToList();
     console.log(`[PROBE_SIGN] 原样复放: ${JSON.stringify(out.exact)}`);
     console.log(`[PROBE_SIGN] 改pageNum=2: ${JSON.stringify(out.page2)}`);
     console.log(`[PROBE_SIGN] 改日期12-01: ${JSON.stringify(out.dayChg)}`);
+    // 探测导出/下载能力
+    const exp = await popup.evaluate(() => {
+      const texts = document.body.innerText;
+      const btns = [...document.querySelectorAll('button, [role=button], a')].map((b) => (b.textContent || '').trim()).filter((t) => /导出|下载|报表/.test(t));
+      return { hasExportText: /导出/.test(texts), btns: [...new Set(btns)].slice(0, 8) };
+    }).catch(() => ({ hasExportText: false, btns: [] }));
+    console.log(`[PROBE_SIGN] 页面含"导出"字样: ${exp.hasExportText}，相关按钮: ${JSON.stringify(exp.btns)}`);
     await browser.close();
     await prisma.$disconnect();
     process.exit(0);
