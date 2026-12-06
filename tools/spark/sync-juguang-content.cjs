@@ -841,6 +841,79 @@ await backToList();
       await prisma.$disconnect();
       process.exit(0);
     }
+    // ── DIAG2：昨天预设行语义 + 页大小下拉 + 结束框/日历面板提交路径 ──
+    if (process.env.UI_NOTES_DIAG === '2') {
+      // 1) 昨天预设 → 搜索 → 看 total 与 dateKey 分布
+      await pickPresetBottom('昨天');
+      lastNote = null;
+      await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
+      for (let w = 0; w < 20 && !lastNote; w++) await sleep(1000);
+      if (lastNote) {
+        const dks = {};
+        for (const r of lastNote.rows) { const k = r.noteData?.dateKey ?? '无'; dks[k] = (dks[k] ?? 0) + 1; }
+        console.log(`[DIAG2] 昨天查询: start=${lastNote.start} end=${lastNote.end} total=${lastNote.total} totalPage=${lastNote.totalPage} pageSize=${lastNote.pageSize}`);
+        console.log(`[DIAG2] 页1 dateKey 分布: ${JSON.stringify(dks)}`);
+      } else console.log('[DIAG2] 昨天查询无响应');
+      // 2) 页大小下拉：点开 dump 选项
+      const sizeSel = popup.getByText('条/页').first();
+      if (await sizeSel.count().catch(() => 0)) {
+        await sizeSel.click({ timeout: 2500 }).catch(() => {});
+        await sleep(1200);
+        const opts = await popup.evaluate(() => {
+          const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+          return [...document.querySelectorAll('.d-popover, [class*=popover], [class*=dropdown], .d-dropdown-menu')].filter(vis).map((p) => (p.innerText || '').replace(/\s+/g, ' ').slice(0, 120));
+        }).catch(() => []);
+        console.log(`[DIAG2] 页大小弹层: ${JSON.stringify(opts)}`);
+        const big = popup.locator('[class*=popover], [class*=dropdown], .d-dropdown-menu').filter({ hasText: '条/页' }).last().getByText('100 条/页').first();
+        if (await big.count().catch(() => 0)) { await big.click({ timeout: 2500 }).catch(() => {}); await sleep(1500); }
+        const sizeTxt = await popup.evaluate(() => (document.body.innerText.match(/\d+ 条\/页/) || [])[0]).catch(() => '');
+        console.log(`[DIAG2] 当前页大小显示: ${sizeTxt}`);
+        if (lastNote && sizeTxt && !sizeTxt.startsWith('10')) {
+          lastNote = null;
+          await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
+          for (let w = 0; w < 20 && !lastNote; w++) await sleep(1000);
+          console.log(`[DIAG2] 改页大小后: pageSize=${lastNote?.pageSize} total=${lastNote?.total} totalPage=${lastNote?.totalPage}`);
+        }
+      }
+      // 3) 自定义 + 结束框提交路径实验：Tab / 日历面板
+      await pickPresetBottom('自定义');
+      const idxs3 = await visDateIdxs2();
+      console.log(`[DIAG2] 自定义后可见日期输入 idx=${JSON.stringify(idxs3)}`);
+      if (idxs3.length >= 2) {
+        const si = idxs3[idxs3.length - 2];
+        const ei = idxs3[idxs3.length - 1];
+        const sInp = popup.locator('input').nth(si);
+        const eInp = popup.locator('input').nth(ei);
+        await sInp.click({ timeout: 2500 }).catch(() => {});
+        await sleep(300);
+        await sInp.press('ControlOrMeta+a').catch(() => {});
+        await sInp.type('2026-12-04').catch(() => {});
+        await sInp.press('Enter').catch(() => {});
+        await sleep(800);
+        await eInp.click({ timeout: 2500 }).catch(() => {});
+        await sleep(1200);
+        // 点开后 dump 可见日历/面板 + 全部输入框（含弹层内的）
+        const panels = await popup.evaluate(() => {
+          const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+          const pans = [...document.querySelectorAll('[class*=calendar], [class*=daterange], [class*=picker], [class*=panel]')].filter(vis).map((p) => ({ cls: String(p.className).slice(0, 60), txt: (p.innerText || '').replace(/\s+/g, ' ').slice(0, 150) })).slice(0, 10);
+          const inps = [...document.querySelectorAll('input')].map((e, i) => ({ i, v: e.value, vis: !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) })).filter((x) => x.vis);
+          return { pans, inps };
+        }).catch((e) => ({ err: String(e).slice(0, 120) }));
+        console.log(`[DIAG2] 结束框点开后面板: ${JSON.stringify(panels).slice(0, 1400)}`);
+        await popup.screenshot({ path: path.join(__dirname, 'state', 'ui-notes-diag2.png') }).catch(() => {});
+        // 试 Tab 提交
+        await eInp.press('ControlOrMeta+a').catch(() => {});
+        await eInp.type('2026-12-04').catch(() => {});
+        await eInp.press('Tab').catch(() => {});
+        await sleep(1000);
+        await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
+        for (let w = 0; w < 15 && !(lastNote && lastNote.start === '2026-12-04'); w++) await sleep(1000);
+        console.log(`[DIAG2] Tab提交后请求: start=${lastNote?.start} end=${lastNote?.end}`);
+      }
+      await browser.close();
+      await prisma.$disconnect();
+      process.exit(0);
+    }
     const F4 = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n) : 0; };
     const parsePub4 = (s) => { if (!s) return null; const d = new Date(String(s).replace(' ', 'T') + '+08:00'); return Number.isNaN(d.getTime()) ? null : d; };
     let okDaysN = 0;
