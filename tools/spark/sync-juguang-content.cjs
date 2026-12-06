@@ -949,6 +949,32 @@ await backToList();
       await prisma.$disconnect();
       process.exit(0);
     }
+    // ── DIAG4：分页条DOM完整dump + 跳页深采(判排序键/noteData语义) ──
+    if (process.env.UI_NOTES_DIAG === '4') {
+      const pagHtml = await popup.evaluate(() => {
+        const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+        const els = [...document.querySelectorAll('div,ul')].filter((e) => /共 \d+ 条/.test(e.innerText || '') && vis(e) && (e.innerText || '').length < 150);
+        const host = els.sort((a, b) => (a.innerText || '').length - (b.innerText || '').length)[0]?.parentElement?.parentElement;
+        return host ? host.innerHTML.replace(/\s+/g, ' ').slice(0, 3000) : 'not found';
+      }).catch((e) => String(e).slice(0, 150));
+      console.log(`[DIAG4] 分页条HTML: ${pagHtml}`);
+      // 跳页输入（"跳至"旁的 input）
+      const jump = popup.locator('[class*=pagination] input, [class*=jump] input').first();
+      const jn = await jump.count().catch(() => 0);
+      console.log(`[DIAG4] 跳页输入框: ${jn}`);
+      if (jn) {
+        await jump.click({ timeout: 2500 }).catch(() => {});
+        await jump.fill('800').catch(() => {});
+        await jump.press('Enter').catch(() => {});
+        const before = seenPages.size;
+        for (let w = 0; w < 15 && seenPages.size === before; w++) await sleep(1000);
+        const rs = (lastNote?.rows ?? []).slice(0, 15).map((r) => `${String(r.notePublishTime).slice(0, 10)}→dk${r.noteData?.dateKey ?? '无'} imp=${r.noteData?.impNum ?? '?'}`).join(' | ');
+        console.log(`[DIAG4] 跳800后: pageNum=${lastNote?.pageNum} 响应=${seenPages.size > before ? 'ok' : '无'} 行: ${rs}`);
+      }
+      await browser.close();
+      await prisma.$disconnect();
+      process.exit(0);
+    }
     const F4 = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n) : 0; };
     const parsePub4 = (s) => { if (!s) return null; const d = new Date(String(s).replace(' ', 'T') + '+08:00'); return Number.isNaN(d.getTime()) ? null : d; };
     let okDaysN = 0;
