@@ -1023,17 +1023,69 @@ await backToList();
     const totalPage = Math.min(lastNote.totalPage || 1, PAGES);
     console.log(`[ui-notes] total=${total} 收割 ${totalPage} 页 @${lastNote.pageSize}`);
     const jump = popup.locator('[class*=pagination] input, [class*=jump] input').first();
+    // 增量落库：每满 300 行先写库清缓冲（防长跑中断全丢；upsert 幂等）
+    const pubLo = dStart0;
+    const pubHi = dEnd0;
+    const flushRows = async (rs) => {
+      let nDkF = 0;
+      for (const n of rs) {
+        const noteId = String(n.noteId ?? '');
+        if (!noteId) continue;
+        const nd = n.noteData;
+        const dk = nd?.dateKey ?? null;
+        const pub = parsePub4(n.notePublishTime);
+        const pubDay = n.notePublishTime ? String(n.notePublishTime).slice(0, 10) : null;
+        if (dk) {
+          const dayDate = new Date(`${dk}T00:00:00+08:00`);
+          const vals = { impNum: F4(nd.impNum), readFeedNum: F4(nd.readFeedNum), engageCnt: F4(nd.engageCnt), followCnt: F4(nd.followCnt), authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 };
+          await prisma.koxContentNoteDaily.upsert({
+            where: { brandId_noteId_day: { brandId: BRAND_ID, noteId, day: dayDate } },
+            update: vals,
+            create: { brandId: BRAND_ID, noteId, day: dayDate, ...vals },
+          }).catch(() => {});
+          nDkF += 1;
+        }
+        if (pubDay && pubDay >= pubLo && pubDay <= pubHi && pubDay !== dk) {
+          const dayDate = new Date(`${pubDay}T00:00:00+08:00`);
+          await prisma.koxContentNoteDaily.upsert({
+            where: { brandId_noteId_day: { brandId: BRAND_ID, noteId, day: dayDate } },
+            update: { authorName: n.authorName || null, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 },
+            create: { brandId: BRAND_ID, noteId, day: dayDate, impNum: 0, readFeedNum: 0, engageCnt: 0, followCnt: 0, authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 },
+          }).catch(() => {});
+          nDkF += 1;
+        }
+      }
+      return nDkF;
+    };
+    let pending = [];
+    let flushed = 0;
     for (let pg = 2; pg <= totalPage; pg++) {
-      const before = seenPages.size;
-      await jump.click({ timeout: 2500 }).catch(() => {});
-      await jump.fill(String(pg)).catch(() => {});
-      await jump.press('Enter').catch(() => {});
-      for (let w = 0; w < 12 && seenPages.size === before; w++) await sleep(1000);
-      if (seenPages.size === before) { console.log(`[ui-notes] p${pg} 跳页失败，止步`); break; }
-      if (pg % 10 === 0) console.log(`  跳页进度 ${pg}/${totalPage}，累计 ${allRows.length} 行`);
+      let advanced = false;
+      for (let attempt = 0; attempt < 3 && !advanced; attempt++) {
+        const before = seenPages.size;
+        await jump.click({ timeout: 2500 }).catch(() => {});
+        await jump.fill(String(pg)).catch(() => {});
+        await jump.press('Enter').catch(() => {});
+        for (let w = 0; w < 12 && seenPages.size === before; w++) await sleep(1000);
+        advanced = seenPages.size > before;
+        if (!advanced) {
+          console.log(`[ui-notes] p${pg} 跳页未响应(attempt${attempt + 1})，截图+清弹窗+搜索重置`);
+          await popup.screenshot({ path: path.join(__dirname, 'state', `ui-notes-jump-fail-p${pg}.png`) }).catch(() => {});
+          await dismissAdModals(popup);
+          await sleep(2000);
+          lastNote = null;
+          await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
+          for (let w = 0; w < 15 && !lastNote; w++) await sleep(1000);
+        }
+      }
+      if (!advanced) { console.log(`[ui-notes] p${pg} 跳页失败×3，止步`); break; }
+      pending.push(...(lastNote?.rows ?? []));
+      if (pending.length >= 300 && process.env.UI_NOTES_NOWRITE !== '1') { flushed += await flushRows(pending); pending = []; }
+      if (pg % 25 === 0) console.log(`  跳页进度 ${pg}/${totalPage}，累计 ${allRows.length} 行，已落库 ${flushed}`);
     }
+    if (process.env.UI_NOTES_NOWRITE !== '1') flushed += await flushRows(pending);
     const rows = allRows;
-    console.log(`[ui-notes] 收割 ${rows.length} 行`);
+    console.log(`[ui-notes] 收割 ${rows.length} 行，增量落库 ${flushed} 行`);
     const ndSample2 = rows.find((r) => r.noteData);
     if (ndSample2) fs.writeFileSync(path.join(__dirname, 'state', 'noteData-sample-ui.json'), JSON.stringify({ noteId: ndSample2.noteId, notePublishTime: ndSample2.notePublishTime, noteData: ndSample2.noteData }, null, 1), 'utf8');
     if (process.env.UI_NOTES_NOWRITE === '1') {
@@ -1043,40 +1095,7 @@ await backToList();
       await prisma.$disconnect();
       process.exit(0);
     }
-    // NoteDaily 落库：bucket=dateKey(单日 stats) + bucket=发布日(0-stats 行保发布数；stats 消费方只做求和，0 不影响)
-    const pubLo = dStart0;
-    const pubHi = dEnd0;
-    let nDk = 0;
-    let nPub = 0;
-    for (const n of rows) {
-      const noteId = String(n.noteId ?? '');
-      if (!noteId) continue;
-      const nd = n.noteData;
-      const dk = nd?.dateKey ?? null;
-      const pub = parsePub4(n.notePublishTime);
-      const pubDay = n.notePublishTime ? String(n.notePublishTime).slice(0, 10) : null;
-      if (dk) {
-        const dayDate = new Date(`${dk}T00:00:00+08:00`);
-        const vals = { impNum: F4(nd.impNum), readFeedNum: F4(nd.readFeedNum), engageCnt: F4(nd.engageCnt), followCnt: F4(nd.followCnt), authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 };
-        await prisma.koxContentNoteDaily.upsert({
-          where: { brandId_noteId_day: { brandId: BRAND_ID, noteId, day: dayDate } },
-          update: vals,
-          create: { brandId: BRAND_ID, noteId, day: dayDate, ...vals },
-        }).catch(() => {});
-        nDk += 1;
-      }
-      if (pubDay && pubDay >= pubLo && pubDay <= pubHi && pubDay !== dk) {
-        const dayDate = new Date(`${pubDay}T00:00:00+08:00`);
-        await prisma.koxContentNoteDaily.upsert({
-          where: { brandId_noteId_day: { brandId: BRAND_ID, noteId, day: dayDate } },
-          update: { authorName: n.authorName || null, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 },
-          create: { brandId: BRAND_ID, noteId, day: dayDate, impNum: 0, readFeedNum: 0, engageCnt: 0, followCnt: 0, authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 },
-        }).catch(() => {});
-        nPub += 1;
-      }
-    }
-    console.log(`[ui-notes] NoteDaily 落库: dateKey桶 ${nDk} 行 + 发布日桶 ${nPub} 行（窗口 ${pubLo}~${pubHi}）`);
-    // 4) KoxNote 元数据回填（标题/封面/发布时间/作者/链接/指标；剔官号；占位符优先不覆盖真实值）
+    // 4) KoxNote 元数据回填（标题/封面/发布时间/作者/链接；剔官号；占位符优先不覆盖真实值）
     if (allRows.length && process.env.UI_NOTES_NOWRITE !== '1') {
       const OFFICIAL_UID = '5cad9d230000000011005d41';
       const noteRows = allRows.filter((r) => r.noteId && String(r.authorUserId ?? '') !== OFFICIAL_UID);
