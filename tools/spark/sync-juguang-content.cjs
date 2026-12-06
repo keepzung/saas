@@ -640,6 +640,17 @@ await backToList();
       }).catch((e) => String(e).slice(0, 100));
       console.log(`[ui-stat] 自定义元素: ${JSON.stringify(zdy)}\n[ui-stat] d-daterangepicker API: ${JSON.stringify(dcomp)}`);
       const [valS, valE] = await setDateRange(popup.locator('input').nth(idxs[0]), popup.locator('input').nth(idxs[1]), day);
+      // ── 解剖：重新点开选择器，看弹出面板的结构 ──
+      await popup.locator('input').nth(idxs[0]).click({ timeout: 3000 }).catch(() => {});
+      await sleep(1500);
+      const anatomy = await popup.evaluate(() => {
+        const vis = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+        const zdy = [...document.querySelectorAll('*')].filter((e) => (e.childElementCount === 0 || e.children.length === 0) && (e.textContent || '').trim() === '自定义' && vis(e)).slice(0, 3).map((e) => ({ tag: e.tagName, cls: String(e.className).slice(0, 40), top: Math.round(e.getBoundingClientRect().top) }));
+        const cal = [...document.querySelectorAll('[class*=calendar], [class*=day], [class*=cell], [class*=preset], [class*=shortcut], [class*=range-panel], [class*=panel]')].filter(vis).slice(0, 10).map((e) => ({ cls: String(e.className).slice(0, 44), txt: (e.textContent || '').replace(/\s+/g, ' ').slice(0, 40), kids: e.children.length }));
+        const tail = [...document.body.children].slice(-4).map((e) => ({ tag: e.tagName, cls: String(e.className).slice(0, 50), id: e.id }));
+        return { zdy, cal, tail };
+      }).catch((e) => String(e).slice(0, 120));
+      console.log(`[ui-stat] 面板解剖: ${JSON.stringify(anatomy)}`);
       const qBtns = await popup.evaluate(() => [...document.querySelectorAll('button, [role=button], .ant-btn, a')].filter((e) => !!(e.offsetWidth || e.offsetHeight)).map((e) => (e.textContent || '').replace(/\s+/g, '').slice(0, 12)).filter(Boolean)).catch(() => []);
       console.log(`[ui-stat ${day}] 输入S=(${valS}) E=(${valE}) 可见按钮=${JSON.stringify([...new Set(qBtns)])}`);
       let clicked = false;
