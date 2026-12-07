@@ -442,6 +442,10 @@ export class AiService {
     if (ctx.tone.length) sys.push(`语气偏向：${ctx.tone.join('、')}。`);
     if (ctx.strategyMode === 'precise') sys.push('本策略为「精准写作」：约束强、随机性低，结构与表述严格按策略提示词执行。');
     else if (ctx.strategyMode === 'open') sys.push('本策略为「开放式写作」：随机性高，更像素人真人随手分享，避免过度工整。');
+    // 仿写任务：系统级再压一次优先级，防止通用写法（emoji列卖点/固定结尾）盖过范文结构
+    if (ctx.sampleNotes?.length) {
+      sys.push('本篇是仿写任务：用户消息末尾的范文是最终格式标准——标题句式、分段结构、项目符号与行文习惯必须复刻范文；默认的通用写作建议与范文冲突时，一律以范文为准。');
+    }
 
     // 品牌话术规范（全局约束）
     const spec = ctx.templates.spec?.content as
@@ -471,14 +475,6 @@ export class AiService {
     if (ctx.knowledge) user.push(`产品知识（节选）：\n${ctx.knowledge}`);
     if (ctx.strategyPrompt) user.push(`【策略提示词（最高优先级，逐条严格执行）】\n${ctx.strategyPrompt}`);
     if (ctx.formatText) user.push(`【格式框定（必须遵守）】\n${ctx.formatText}`);
-    if (ctx.sampleNotes?.length) {
-      const blocks = ctx.sampleNotes
-        .map((n, i) => `范文${i + 1} 标题：${n.title || '（无标题）'}\n范文${i + 1} 正文：\n${n.content}`)
-        .join('\n\n—————\n\n');
-      user.push(
-        `【仿写范文（学习其标题风格、段落结构、语气与行文节奏后写新文章；严禁照抄原文句子、数字与具体事实，产品与卖点一律以上方本篇要求为准）】\n${blocks}`,
-      );
-    }
     if (ctx.requiredTags.length) user.push(`【必带标签（正文自然提及，文末标签必须全部包含）】${ctx.requiredTags.join(' ')}`);
     if (ctx.forbidden) user.push(`【绝对禁止出现（违反任何一条即不合格）】\n${ctx.forbidden}`);
 
@@ -501,6 +497,15 @@ export class AiService {
       user.push(lines.join('\n'));
     }
     if (ctx.extra) user.push(`额外写作要求：${ctx.extra}`);
+    // 仿写范文放在 user 消息最末（末位权重最高），并声明格式最高优先级
+    if (ctx.sampleNotes?.length) {
+      const blocks = ctx.sampleNotes
+        .map((n, i) => `范文${i + 1} 标题：${n.title || '（无标题）'}\n范文${i + 1} 正文：\n${n.content}`)
+        .join('\n\n—————\n\n');
+      user.push(
+        `【仿写范文——本篇的最终格式标准（优先级高于上文一切通用写作指引）】\n${blocks}\n\n仿写要求：\n1. 标题严格模仿范文标题的句式与节奏（如「标签 | 主题」式），不要用通用标题腔；\n2. 正文按范文的结构组织：它的分段方式、小标题/项目符号习惯（如 ▪️ 短条目）、开头引入方式、结尾互动方式都要复刻；\n3. 通用写法（emoji 罗列卖点、固定结尾话术等）仅在范文没有对应结构时才使用；\n4. 严禁照抄范文的句子、数字与具体事实——范文只给格式与语气，产品、卖点与知识点一律按上文本篇要求写。`,
+      );
+    }
 
     const res = await fetch(`${this.llmBase()}/chat/completions`, {
       method: 'POST',
@@ -514,7 +519,7 @@ export class AiService {
           { role: 'system', content: sys.join('\n') },
           { role: 'user', content: user.join('\n') },
         ],
-        temperature: 0.8,
+        temperature: ctx.sampleNotes?.length ? 0.7 : 0.8,
       }),
     });
     if (!res.ok) throw new Error(`LLM http ${res.status}`);
