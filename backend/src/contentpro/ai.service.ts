@@ -437,6 +437,10 @@ export class AiService {
       sys.push(`要求：标题 ≤20 字；正文 ${wc} 字，分段自然，可用 emoji 列卖点，结尾引导私信/到店；`);
       sys.push('标签 4-6 个，# 后接关键词。');
     }
+    // 身份防泄漏：上面的角色定义是给模型看的指令，禁止复述进产出内容
+    sys.push(
+      '身份规则：你就是人设本人在随手分享，不是受雇的「写手/笔者/博主/编导」。正文与口播中严禁出现任何身份自述式句子（如「作为××门店的小红书写手」「我是专门写文案/笔记的」等开场自我介绍），也不要在结尾提及写作这件事——直接讲内容本身。',
+    );
     if (kindInfo) sys.push(`本篇是「${kindInfo.label}」：${kindInfo.guidance}`);
     if (ctx.style) sys.push(STYLE_GUIDANCE[ctx.style]);
     if (ctx.tone.length) sys.push(`语气偏向：${ctx.tone.join('、')}。`);
