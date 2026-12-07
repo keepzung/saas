@@ -467,6 +467,8 @@ router.afterEach((to) => {
   document.title = to.meta.title
     ? `${to.meta.title} - ${auth.systemName}`
     : auth.systemName;
+  // antd 的 Modal/Drawer 偶发不清理 body 滚动锁，切页后整页滚不动；此处兜底复位
+  if (document.body.style.overflow) document.body.style.overflow = '';
 });
 
 export default router;

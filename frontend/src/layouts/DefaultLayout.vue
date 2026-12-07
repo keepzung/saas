@@ -700,7 +700,9 @@ onMounted(async () => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  /* auto 而非 hidden：子页面超长时在内容区直接滚动，不依赖
+     height:100% 的 flex 链路（老内核解析不了时 hidden 会把内容裁死不能滚） */
+  overflow: auto;
   background: var(--color-bg-layout);
 }
 
