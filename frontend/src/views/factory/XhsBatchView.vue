@@ -42,7 +42,7 @@
               <span class="c-words">字数</span>
               <span class="c-count">数量</span>
             </div>
-            <div v-for="row in matrix" :key="row.id" class="tr" :class="{ checked: row.checked }">
+            <div v-for="row in visibleMatrix" :key="row.id" class="tr" :class="{ checked: row.checked }">
               <span class="c-check"><a-checkbox v-model:checked="row.checked" /></span>
               <span class="c-strategy">
                 <div class="cs-name">{{ row.name }}</div>
@@ -65,7 +65,11 @@
                 <a-input-number v-model:value="row.count" size="small" :min="1" :max="20" :disabled="!row.checked" />
               </span>
             </div>
-            <a-empty v-if="!matrix.length" :image="Empty.PRESENTED_IMAGE_SIMPLE" description="暂无启用的创作策略，请先到「创作策略Pro」创建" />
+            <a-empty
+              v-if="!visibleMatrix.length"
+              :image="Empty.PRESENTED_IMAGE_SIMPLE"
+              :description="productId ? '当前产品没有适用的启用策略（策略绑定其他产品时会在此隐藏），可点右上「刷新」重拉列表' : '暂无启用的创作策略，请先到「创作策略Pro」创建'"
+            />
           </div>
           <div class="tier-card">
             <span class="tier-label">配图档位</span>
@@ -324,6 +328,7 @@ const loadStrategies = async () => {
       name: s.name,
       description: s.description ?? '',
       checked: false,
+      bound: Array.isArray(s.bound_product_ids) ? s.bound_product_ids : [],
       direction: s.content_directions?.[0]?.name ?? null,
       directionOptions: [
         { value: null, label: '不指定' },
@@ -335,6 +340,14 @@ const loadStrategies = async () => {
   );
 };
 
+// 与单篇页同款口径：未绑定产品=通用策略；绑定了=仅当选中其绑定产品时可见，
+// 防止勾选绑定 Model Y 的策略给 Model 3 批量生成（张冠李戴）
+const visibleMatrix = computed(() => {
+  const pid = productId.value;
+  if (!pid) return matrix.value;
+  return matrix.value.filter((r) => !r.bound.length || r.bound.includes(pid));
+});
+
 const loadProducts = async () => {
   const res = await getProducts({ brandId: brandId.value });
   productOptions.value = flattenProducts(res ?? []);
@@ -342,10 +355,12 @@ const loadProducts = async () => {
 
 const create = async () => {
   if (!productId.value) return message.warning('请选择产品');
+  // 提交口径与可见口径一致：切产品后被隐藏的已勾选行不再提交
+  const applicable = (r) => !r.bound.length || r.bound.includes(productId.value);
   const items = matrix.value
-    .filter((r) => r.checked && r.count > 0)
+    .filter((r) => r.checked && r.count > 0 && applicable(r))
     .map((r) => ({ strategyId: r.id, directionName: r.direction, count: r.count, wordCount: r.wordCount }));
-  if (!items.length) return message.warning('请至少勾选一个创作策略');
+  if (!items.length) return message.warning('请至少勾选一个适用当前产品的创作策略');
   creating.value = true;
   try {
     const res = await batchGenerate(
