@@ -1027,6 +1027,12 @@ await backToList();
       return true;
     };
     console.log(`[ui-notes] 页大小调30: ${await setSize30()}`);
+    // 12-07 口径修复：noteData=请求窗口内累计（默认近7天）→ 底栏打 START=目标日：窗口=[D,今天]，平台数据只算到 D(dateKey=D) ⇒ noteData=真单日值
+    const targetDay = dEnd0;
+    const sIdxT = await visDateIdxs2();
+    if (sIdxT.length >= 4) await typeInputs2([sIdxT[0], sIdxT[sIdxT.length - 2]], targetDay);
+    else if (sIdxT.length >= 1) await typeInputs2([sIdxT[Math.max(0, sIdxT.length - 2)]], targetDay);
+    console.log(`[ui-notes] 底栏 START=${targetDay} 已打`);
     // 点「笔记发布时间」表头切倒序（最多点两次：无序/升序→倒序）
     const headBtn = popup.getByText('笔记发布时间', { exact: true }).first();
     if (await headBtn.count().catch(() => 0)) {
@@ -1044,6 +1050,15 @@ await backToList();
     await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
     for (let w = 0; w < 20 && !lastNote; w++) await sleep(1000);
     if (!lastNote) { console.log('[ui-notes] 首页无响应，退出'); await browser.close(); await prisma.$disconnect(); process.exit(1); }
+    // dateKey 一致性强校验：窗口提交失败或平台已算到 D+1 时值非单日，拒绝落库
+    const badDk = (lastNote.rows || []).filter((r) => (r.noteData?.dateKey ?? '') !== targetDay).length;
+    if (badDk) {
+      console.log(`[ui-notes] dateKey校验失败：${badDk}/${(lastNote.rows || []).length} 行 dateKey≠${targetDay}（首行=${lastNote.rows?.[0]?.noteData?.dateKey}），窗口累计污染风险，中止`);
+      await browser.close();
+      await prisma.$disconnect();
+      process.exit(1);
+    }
+    console.log(`[ui-notes] dateKey校验通过（全部=${targetDay}，单日值 ✓）`);
     // 安全闸：默认序=发布时间倒序；若首页行非近期发布（排序可能被动过），中止防采到老笔记
     const topPub = String(lastNote.rows[0]?.notePublishTime ?? '').slice(0, 10);
     const pubGuardLo = new Date(new Date(`${dStart0}T00:00:00Z`).getTime() - 4 * 86400000).toISOString().slice(0, 10);
@@ -1057,11 +1072,12 @@ await backToList();
     const totalPage = Math.min(lastNote.totalPage || 1, PAGES);
     console.log(`[ui-notes] total=${total} 收割 ${totalPage} 页 @${lastNote.pageSize}`);
     const jump = popup.locator('[class*=pagination] input, [class*=jump] input').first();
-    // 增量落库：每满 300 行先写库清缓冲（防长跑中断全丢；upsert 幂等）
+    // 增量落库：每满 300 行先写库清缓冲（防长跑中断全丢）
+    // 值不可变语义：已存在的 (noteId,day) 行跳过不覆盖——平台快照冻结，保留 fetchedAt=首写时间供重算水位消费
     const pubLo = dStart0;
     const pubHi = dEnd0;
     const flushRows = async (rs) => {
-      let nDkF = 0;
+      const cands = [];
       for (const n of rs) {
         const noteId = String(n.noteId ?? '');
         if (!noteId) continue;
@@ -1069,27 +1085,23 @@ await backToList();
         const dk = nd?.dateKey ?? null;
         const pub = parsePub4(n.notePublishTime);
         const pubDay = n.notePublishTime ? String(n.notePublishTime).slice(0, 10) : null;
-        if (dk) {
-          const dayDate = new Date(`${dk}T00:00:00+08:00`);
-          const vals = { impNum: F4(nd.impNum), readFeedNum: F4(nd.readFeedNum), engageCnt: F4(nd.engageCnt), followCnt: F4(nd.followCnt), authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 };
-          await prisma.koxContentNoteDaily.upsert({
-            where: { brandId_noteId_day: { brandId: BRAND_ID, noteId, day: dayDate } },
-            update: vals,
-            create: { brandId: BRAND_ID, noteId, day: dayDate, ...vals },
-          }).catch(() => {});
-          nDkF += 1;
+        if (dk && dk === targetDay) {
+          cands.push({ noteId, day: new Date(`${dk}T00:00:00+08:00`), vals: { impNum: F4(nd.impNum), readFeedNum: F4(nd.readFeedNum), engageCnt: F4(nd.engageCnt), followCnt: F4(nd.followCnt), authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 } });
         }
         if (pubDay && pubDay >= pubLo && pubDay <= pubHi && pubDay !== dk) {
-          const dayDate = new Date(`${pubDay}T00:00:00+08:00`);
-          await prisma.koxContentNoteDaily.upsert({
-            where: { brandId_noteId_day: { brandId: BRAND_ID, noteId, day: dayDate } },
-            update: { authorName: n.authorName || null, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 },
-            create: { brandId: BRAND_ID, noteId, day: dayDate, impNum: 0, readFeedNum: 0, engageCnt: 0, followCnt: 0, authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 },
-          }).catch(() => {});
-          nDkF += 1;
+          cands.push({ noteId, day: new Date(`${pubDay}T00:00:00+08:00`), vals: { impNum: 0, readFeedNum: 0, engageCnt: 0, followCnt: 0, authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 } });
         }
       }
-      return nDkF;
+      if (!cands.length) return 0;
+      const exKeys = await prisma.koxContentNoteDaily
+        .findMany({ where: { brandId: BRAND_ID, OR: cands.map((c) => ({ noteId: c.noteId, day: c.day })) }, select: { noteId: true, day: true } })
+        .then((rows) => new Set(rows.map((r) => `${r.noteId}@${r.day.getTime()}`)))
+        .catch(() => new Set());
+      const fresh = cands.filter((c) => !exKeys.has(`${c.noteId}@${c.day.getTime()}`));
+      for (let i = 0; i < fresh.length; i += 500) {
+        await prisma.koxContentNoteDaily.createMany({ data: fresh.slice(i, i + 500).map((c) => ({ brandId: BRAND_ID, noteId: c.noteId, day: c.day, ...c.vals })) }).catch((e) => console.log(`createMany失败: ${String(e).slice(0, 100)}`));
+      }
+      return fresh.length;
     };
     let pending = [];
     let flushed = 0;
