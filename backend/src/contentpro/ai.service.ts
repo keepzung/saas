@@ -287,6 +287,18 @@ export class AiService {
     const sPromptTpl = String((strategy?.prompt as string) ?? '').trim();
     const sMode = String((strategy as { mode?: string } | null)?.mode ?? 'open');
     const sFormatText = String((strategy as { formatText?: string } | null)?.formatText ?? '').trim();
+    // 仿写范文：只模仿结构/语气/节奏，注入时限量防撑爆 token（最多3篇、每篇900字）
+    const sSampleNotes = (Array.isArray((strategy as { sampleNotes?: unknown } | null)?.sampleNotes)
+      ? ((strategy as { sampleNotes?: unknown }).sampleNotes as { title?: unknown; content?: unknown }[])
+      : []
+    )
+      .map((n) => ({
+        title: String(n?.title ?? '').trim(),
+        content: String(n?.content ?? '').trim(),
+      }))
+      .filter((n) => n.content)
+      .slice(0, 3)
+      .map((n) => ({ ...n, content: n.content.slice(0, 900) }));
     const sRequiredTags = asArr(strategy?.requiredTags as unknown);
     const sForbidden = String((strategy as { forbiddenText?: string } | null)?.forbiddenText ?? '').trim();
     const sTone = asArr(strategy?.tone as unknown);
@@ -359,6 +371,7 @@ export class AiService {
           strategyPrompt: strategyPromptFilled,
           strategyMode: sMode,
           formatText: sFormatText,
+          sampleNotes: sSampleNotes,
           requiredTags: sRequiredTags,
           forbidden: sForbidden,
           tone: sTone,
@@ -401,6 +414,7 @@ export class AiService {
     strategyPrompt?: string;
     strategyMode?: string;
     formatText?: string;
+    sampleNotes?: { title: string; content: string }[];
     requiredTags: string[];
     forbidden?: string;
     tone: string[];
@@ -457,6 +471,14 @@ export class AiService {
     if (ctx.knowledge) user.push(`产品知识（节选）：\n${ctx.knowledge}`);
     if (ctx.strategyPrompt) user.push(`【策略提示词（最高优先级，逐条严格执行）】\n${ctx.strategyPrompt}`);
     if (ctx.formatText) user.push(`【格式框定（必须遵守）】\n${ctx.formatText}`);
+    if (ctx.sampleNotes?.length) {
+      const blocks = ctx.sampleNotes
+        .map((n, i) => `范文${i + 1} 标题：${n.title || '（无标题）'}\n范文${i + 1} 正文：\n${n.content}`)
+        .join('\n\n—————\n\n');
+      user.push(
+        `【仿写范文（学习其标题风格、段落结构、语气与行文节奏后写新文章；严禁照抄原文句子、数字与具体事实，产品与卖点一律以上方本篇要求为准）】\n${blocks}`,
+      );
+    }
     if (ctx.requiredTags.length) user.push(`【必带标签（正文自然提及，文末标签必须全部包含）】${ctx.requiredTags.join(' ')}`);
     if (ctx.forbidden) user.push(`【绝对禁止出现（违反任何一条即不合格）】\n${ctx.forbidden}`);
 

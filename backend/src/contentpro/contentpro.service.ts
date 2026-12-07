@@ -229,6 +229,19 @@ export class ContentproService {
   }
 
   // ─── 创作策略 ──────────────────────────────────────────────────────
+  /** 仿写范文入参归一：[{title, content}]，留有正文的项，标题可空；最多 10 篇防误粘整库 */
+  private normalizeSampleNotes(raw: unknown): { title: string; content: string }[] {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((x) => {
+        const o = (x ?? {}) as { title?: unknown; content?: unknown };
+        const content = String(o.content ?? '').trim();
+        return { title: String(o.title ?? '').trim().slice(0, 100), content: content.slice(0, 4000) };
+      })
+      .filter((n) => n.content)
+      .slice(0, 10);
+  }
+
   async strategies(brandId: number) {
     const list = await this.prisma.writingStrategy.findMany({
       where: { brandId },
@@ -246,6 +259,7 @@ export class ContentproService {
         prompt: s.prompt ?? '',
         mode: s.mode ?? 'open',
         format_text: s.formatText ?? '',
+        sample_notes: this.normalizeSampleNotes(s.sampleNotes),
         required_tags: (s.requiredTags as unknown as string[]) ?? [],
         forbidden_text: s.forbiddenText ?? '',
         tone: (s.tone as unknown as string[]) ?? [],
@@ -272,6 +286,7 @@ export class ContentproService {
         prompt: (dto.prompt as string) ?? null,
         mode: (dto.mode as string) === 'precise' ? 'precise' : 'open',
         formatText: ((dto.format_text ?? dto.formatText) as string) ?? null,
+        sampleNotes: this.normalizeSampleNotes(dto.sample_notes ?? dto.sampleNotes) as unknown as Prisma.InputJsonValue,
         requiredTags: (dto.required_tags ?? dto.requiredTags ?? []) as unknown as Prisma.InputJsonValue,
         forbiddenText: ((dto.forbidden_text ?? dto.forbiddenText) as string) ?? null,
         tone: (dto.tone ?? dto.tone ?? []) as unknown as Prisma.InputJsonValue,
@@ -300,6 +315,9 @@ export class ContentproService {
     if (dto.prompt !== undefined) data.prompt = String(dto.prompt);
     if (dto.mode !== undefined) data.mode = (dto.mode as string) === 'precise' ? 'precise' : 'open';
     if (dto.format_text !== undefined || dto.formatText !== undefined) data.formatText = (dto.format_text ?? dto.formatText) as string;
+    if (dto.sample_notes !== undefined || dto.sampleNotes !== undefined) {
+      data.sampleNotes = this.normalizeSampleNotes(dto.sample_notes ?? dto.sampleNotes) as unknown as Prisma.InputJsonValue;
+    }
     if (dto.required_tags !== undefined || dto.requiredTags !== undefined) {
       data.requiredTags = (dto.required_tags ?? dto.requiredTags) as unknown as Prisma.InputJsonValue;
     }

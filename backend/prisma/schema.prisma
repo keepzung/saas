@@ -1068,6 +1068,7 @@ model WritingStrategy {
   prompt            String?  @db.Text
   mode              String   @default("open")
   formatText        String?  @db.Text
+  sampleNotes       Json? // 仿写范文 [{title, content}]：生成时注入提示词，模仿结构/语气、禁抄内容
   requiredTags      Json?
   forbiddenText     String?  @db.Text
   tone              Json?

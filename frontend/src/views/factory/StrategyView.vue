@@ -103,6 +103,27 @@
         <a-form-item label="内容格式（字数/结构/标题要求）">
           <a-textarea v-model:value="form.format_text" :rows="2" placeholder="如：300-600字，3段式，标题≤20字带数字" />
         </a-form-item>
+        <a-form-item label="仿写范文（喂给 AI 的优质范例）">
+          <div class="sample-hint">AI 会学习范文的标题风格、段落结构、语气与行文节奏来写新文章，但不会照抄原文内容；最多保存 10 篇，生成时取前 3 篇生效</div>
+          <div v-for="(n, i) in form.sample_notes" :key="i" class="sample-block">
+            <div class="sample-head">
+              <a-input v-model:value="n.title" placeholder="范文标题（可留空）" style="width: 260px" />
+              <a-button type="text" danger @click="form.sample_notes.splice(i, 1)"><DeleteOutlined /></a-button>
+            </div>
+            <a-textarea
+              v-model:value="n.content"
+              :rows="5"
+              placeholder="粘贴优质范文正文，如一篇数据很好的小红书笔记全文"
+            />
+          </div>
+          <a-button
+            v-if="(form.sample_notes?.length ?? 0) < 10"
+            size="small"
+            @click="form.sample_notes.push({ title: '', content: '' })"
+          >
+            <PlusOutlined /> 添加范文
+          </a-button>
+        </a-form-item>
         <a-form-item label="必带标签（每行一个，正文自然提及+文末带话题）">
           <a-textarea v-model:value="form.required_tags_text" :rows="2" placeholder="每行一个，如：#格力中央空调" />
         </a-form-item>
@@ -230,6 +251,7 @@ const emptyForm = () => ({
   prompt: '',
   mode: 'open',
   format_text: '',
+  sample_notes: [],
   required_tags_text: '',
   forbidden_text: '',
   tone_text: '',
@@ -357,6 +379,7 @@ const openForm = (s) => {
         prompt: s.prompt ?? '',
         mode: s.mode ?? 'open',
         format_text: s.format_text ?? '',
+        sample_notes: (s.sample_notes ?? []).map((n) => ({ title: n.title ?? '', content: n.content ?? '' })),
         required_tags_text: (s.required_tags ?? []).join('\n'),
         forbidden_text: s.forbidden_text ?? '',
         tone_text: (s.tone ?? []).join('、'),
@@ -400,6 +423,9 @@ const save = async () => {
   form.value.boundProductIds = (form.value.bound_products ?? []).map(Number).filter(Number.isInteger);
   form.value.formatText = form.value.format_text;
   form.value.forbiddenText = form.value.forbidden_text;
+  form.value.sampleNotes = (form.value.sample_notes ?? [])
+    .map((n) => ({ title: String(n.title ?? '').trim(), content: String(n.content ?? '').trim() }))
+    .filter((n) => n.content);
   saving.value = true;
   try {
     if (form.value.id) {
@@ -583,6 +609,27 @@ onMounted(() => {
   flex-wrap: wrap;
   margin-bottom: 6px;
 }
+
+.sample-hint {
+  font-size: 12px;
+  color: #94a3b8;
+  margin-bottom: 6px;
+}
+
+.sample-block {
+  border: 1px dashed #e2e8f0;
+  border-radius: 8px;
+  padding: 8px;
+  margin-bottom: 8px;
+}
+
+.sample-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
 
 .visual-row {
   color: #475569;
