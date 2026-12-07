@@ -1139,6 +1139,12 @@ onMounted(async () => {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+  /* 吸底常驻：策略一多整页变长，开始写作不再沉底找不到 */
+  position: sticky;
+  bottom: 0;
+  background: #f8fafc;
+  padding: 10px 0;
+  box-shadow: 0 -4px 10px rgba(15, 23, 42, 0.06);
 }
 
 .bottom-right {

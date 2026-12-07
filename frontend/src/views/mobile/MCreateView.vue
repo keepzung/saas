@@ -36,15 +36,17 @@
       <div class="sec-label">产品</div>
       <a-select v-model:value="productId" style="width: 100%" :options="productOptions" size="large" />
       <div class="sec-label">选择一个创作策略</div>
-      <div
-        v-for="s in strategies"
-        :key="s.id"
-        class="st-item"
-        :class="{ selected: s.id === strategyId }"
-        @click="s.enabled && (strategyId = s.id)"
-      >
-        <div class="st-name">{{ s.name }}</div>
-        <div class="st-desc">{{ s.description }}</div>
+      <div class="st-list">
+        <div
+          v-for="s in strategies"
+          :key="s.id"
+          class="st-item"
+          :class="{ selected: s.id === strategyId }"
+          @click="s.enabled && (strategyId = s.id)"
+        >
+          <div class="st-name">{{ s.name }}</div>
+          <div class="st-desc">{{ s.description }}</div>
+        </div>
       </div>
       <a-button type="primary" block size="large" class="go-btn" :loading="generating" @click="generate">
         开始生成
@@ -566,8 +568,21 @@ onMounted(async () => {
   font-size: 12px;
 }
 
+.st-list {
+  /* 策略几十条时列表自身内滚，页面不被撑长，按钮始终在首屏 */
+  max-height: 54vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .go-btn {
   margin-top: 16px;
+  /* 吸底常驻：选完策略不用翻页到底就能点（配图页同理） */
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  background: #f4f6fa;
+  padding: 10px 0;
 }
 
 .article-card {
