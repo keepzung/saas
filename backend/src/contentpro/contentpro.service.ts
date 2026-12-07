@@ -951,6 +951,14 @@ export class ContentproService {
     const withImages = dto.withImages !== false;
     const pointsPer = withImages ? 3 : 1;
     await this.quota.assertEnough(brandId, totalQty * pointsPer);
+    // 带图档前置守卫：素材池为空时按 3/篇计费却不挂图（货不对板），直接拦下让用户先传素材或改纯文案
+    if (withImages) {
+      const poolCount = await this.ai.materialPoolCount(brandId, product.id);
+      if (!poolCount)
+        throw new BadRequestException(
+          '素材库暂无可用图片，无法按「带图」档生成：请先到素材库上传图片（建议归属到产品并打类型标签），或改选「纯文案」档（1算力/篇）',
+        );
+    }
 
     const task = await this.prisma.batchTask.create({
       data: {

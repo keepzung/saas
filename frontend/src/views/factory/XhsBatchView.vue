@@ -172,7 +172,13 @@
               @click.stop
               @change="toggleSelect(item.id)"
             />
-            <img :src="item.img_list?.[0] ?? item.cover_url" class="rl-cover" @error="$event.target.style.visibility = 'hidden'" />
+            <img
+              v-if="item.img_list?.[0] || item.cover_url"
+              :src="item.img_list?.[0] ?? item.cover_url"
+              class="rl-cover"
+              @error="$event.target.style.visibility = 'hidden'"
+            />
+            <div v-else class="rl-cover rl-cover-empty">纯文案</div>
             <div class="rl-body">
             <div class="rl-title">{{ item.title }}</div>
             <div class="rl-meta">
@@ -788,6 +794,15 @@ onMounted(() => {
   object-fit: cover;
   background: #f1f5f9;
   flex-shrink: 0;
+}
+.rl-cover-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: #94a3b8;
+  border: 1px dashed #e2e8f0;
+  box-sizing: border-box;
 }
 .rl-body { flex: 1; min-width: 0; }
 .rl-title {

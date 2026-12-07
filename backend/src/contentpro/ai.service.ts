@@ -816,6 +816,11 @@ export class AiService {
     return picked.map((x) => ({ id: x.id, url: x.url, name: x.name, setId: x.setId, typeId: x.typeId }));
   }
 
+  /** 配图池余量：批量带图档创建前守卫用，与 pickImages/randomImages 同口径 */
+  async materialPoolCount(brandId: number, productId?: number): Promise<number> {
+    return (await this.materialPool(brandId, productId)).length;
+  }
+
   // ── 按策略视觉编排取图（操作文档 2.2.3）：random=智能随机(count/指定套图) precise=精准编排(位置×类型标签) ──
   async pickImages(
     brandId: number,
