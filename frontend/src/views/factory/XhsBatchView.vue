@@ -31,6 +31,13 @@
           <div class="mc-head">
             <span>策略选择和数量设定</span>
             <span class="mc-sub">每个内容方向会沿用单篇小红书图文的文案写法和配图设置</span>
+            <a-input
+              v-model:value="strategyQuery"
+              size="small"
+              allow-clear
+              placeholder="搜索策略名"
+              style="width: 150px"
+            />
             <a-button size="small" type="text" @click="loadStrategies"><ReloadOutlined /> 刷新</a-button>
           </div>
           <div class="mc-table">
@@ -68,7 +75,13 @@
             <a-empty
               v-if="!visibleMatrix.length"
               :image="Empty.PRESENTED_IMAGE_SIMPLE"
-              :description="productId ? '当前产品没有适用的启用策略（策略绑定其他产品时会在此隐藏），可点右上「刷新」重拉列表' : '暂无启用的创作策略，请先到「创作策略Pro」创建'"
+              :description="
+                strategyQuery.trim()
+                  ? `没有匹配「${strategyQuery.trim()}」的策略（清空搜索恢复全部）`
+                  : productId
+                    ? '当前产品没有适用的启用策略（策略绑定其他产品时会在此隐藏），可点右上「刷新」重拉列表'
+                    : '暂无启用的创作策略，请先到「创作策略Pro」创建'
+              "
             />
           </div>
           <div class="tier-card">
@@ -341,11 +354,17 @@ const loadStrategies = async () => {
 };
 
 // 与单篇页同款口径：未绑定产品=通用策略；绑定了=仅当选中其绑定产品时可见，
-// 防止勾选绑定 Model Y 的策略给 Model 3 批量生成（张冠李戴）
+// 防止勾选绑定 Model Y 的策略给 Model 3 批量生成（张冠李戴）。
+// 搜索是纯视图过滤：不影响勾选状态与提交（提交口径仍按产品绑定）
+const strategyQuery = ref('');
 const visibleMatrix = computed(() => {
   const pid = productId.value;
-  if (!pid) return matrix.value;
-  return matrix.value.filter((r) => !r.bound.length || r.bound.includes(pid));
+  const q = strategyQuery.value.trim().toLowerCase();
+  return matrix.value.filter(
+    (r) =>
+      (!q || r.name.toLowerCase().includes(q) || (r.description ?? '').toLowerCase().includes(q)) &&
+      (!pid || !r.bound.length || r.bound.includes(pid)),
+  );
 });
 
 const loadProducts = async () => {
