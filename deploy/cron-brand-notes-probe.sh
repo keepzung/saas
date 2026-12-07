@@ -12,8 +12,9 @@ const { createRequire } = require('module');
 const req = createRequire('/opt/saas/backend/noop.js');
 const { PrismaClient } = req('@prisma/client');
 const p = new PrismaClient();
+// T-1 数据日：KoxNoteDailyStat.day = 数据日的 UTC 零点桶（12-07 实证，非 16:00 桶）
 const bjToday = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
-const bkt = new Date(new Date(new Date(bjToday + 'T00:00:00Z').getTime() - 86400000).toISOString().slice(0, 10) + 'T00:00:00+08:00');
+const bkt = new Date(new Date(bjToday + 'T00:00:00Z').getTime() - 86400000);
 p.koxNoteDailyStat.count({ where: { brandId: $BRAND, day: bkt } }).then(async (c) => { console.log(c); await p.\$disconnect(); }).catch(() => { console.log(-1); process.exit(0); });
 ")
 if [ "$CNT" -gt 0 ] 2>/dev/null; then
