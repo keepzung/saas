@@ -249,7 +249,7 @@
             </div>
           </div>
           <div class="ed-field">
-            <div class="ed-label">海报场景</div>
+            <div class="ed-label">海报场景（选中场景必生成，多张时其余场景自动搭配）</div>
             <div class="scene-chips">
               <a-tag
                 v-for="(s, i) in mergedPresets"
@@ -259,7 +259,7 @@
                 :closable="scenesCanManage && s.custom"
                 @click="poPreset = i"
                 @close.prevent="removePosterScene(s)"
-              >{{ s.name }}</a-tag>
+              ><span class="scene-swatch" :style="{ background: SCENE_SWATCHES[i % SCENE_SWATCHES.length] }" />{{ s.name }}</a-tag>
             </div>
             <div v-if="scenesCanManage" class="scene-add-row">
               <a-input v-model:value="newSceneName" size="small" :maxlength="12" style="width: 110px" placeholder="场景名，如：泳池庭院" />
@@ -268,8 +268,16 @@
             </div>
           </div>
           <div class="ed-field">
+            <div class="ed-label">每次生成张数（每张 ⚡2 算力，多张一次出多个场景方案）</div>
+            <a-radio-group v-model:value="poBatchN" button-style="solid" size="small">
+              <a-radio-button :value="1">1 张</a-radio-button>
+              <a-radio-button :value="2">2 张</a-radio-button>
+              <a-radio-button :value="3">3 张</a-radio-button>
+            </a-radio-group>
+          </div>
+          <div class="ed-field">
             <a-button type="primary" block :loading="poBusy" :disabled="!baseImage" @click="generatePosterBg">
-              {{ poBg ? '重新生成海报背景（⚡2）' : poMode === 'pure' ? 'AI 生成整图海报（⚡2）' : 'AI 生成海报背景（⚡2）' }}
+              {{ poBg ? `换一批重新生成（⚡${poBatchN * 2}）` : poMode === 'pure' ? `一键出图（${poBatchN} 张，⚡${poBatchN * 2}）` : `一键生成海报（${poBatchN} 张，⚡${poBatchN * 2}）` }}
             </a-button>
             <div class="limit-row">
               <span class="limit-badge">今日 AI 生图：剩余 {{ posterLimit.remaining }}/{{ posterLimit.limit }} 次</span>
@@ -307,8 +315,23 @@
         </div>
         <div class="ed-right">
           <div class="preview-wrap">
-            <a-spin v-if="poBusy" class="scene-spin" :tip="poMode === 'pure' ? 'AI 正在绘制整图海报（含文字），约 1-2 分钟…' : 'AI 正在绘制海报背景，约 1-2 分钟…'" size="large" />
-            <canvas v-show="!poBusy" ref="previewCanvas" width="540" height="720" class="preview-canvas"></canvas>
+            <a-spin v-if="poBusy && !poCandidates.some((c) => c.url)" class="scene-spin" :tip="poBusyTip" size="large" />
+            <div v-else-if="poBusy" class="po-progress">已出 {{ poDone }}/{{ poTotal }} 张，点击下方已完成缩略图可先看先选</div>
+            <canvas v-show="!poBusy || poCandidates.some((c) => c.url)" ref="previewCanvas" width="540" height="720" class="preview-canvas"></canvas>
+          </div>
+          <div v-if="poCandidates.length" class="po-candidates">
+            <div
+              v-for="c in poCandidates"
+              :key="c.sceneName + c.idx"
+              class="po-cand"
+              :class="{ on: c.url && poBg === c.url, pending: c.pending, failed: c.failed }"
+              @click="pickCandidate(c)"
+            >
+              <img v-if="c.url" :src="c.url" />
+              <span v-else-if="c.pending" class="po-cand-wait"><LoadingOutlined spin /> 生成中</span>
+              <span v-else class="po-cand-wait failed">失败已退算力</span>
+              <span class="po-cand-scene">{{ c.sceneName }}</span>
+            </div>
           </div>
           <div class="ed-actions">
             <a-button type="primary" size="large" class="use-btn" :loading="uploading" @click="applyCanvas">选用为封面</a-button>
@@ -384,7 +407,7 @@
 
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue';
-import { DownOutlined, PictureOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons-vue';
+import { DownOutlined, LoadingOutlined, PictureOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import { useAuthStore } from '../../stores/auth';
 import {
@@ -544,6 +567,15 @@ const POSTER_PRESETS = [
   { name: '聚光展台', scene: '深色高级展台聚光灯下，背景有暖金色光斑虚化' },
   { name: '原木家居', scene: '浅色原木台面上，米白色简约客厅背景' },
   { name: '红金节日', scene: '红金配色的节日礼盒氛围中，暖色灯带背景' },
+];
+// 场景示意色（循环使用，只做氛围区分不做写实表达）
+const SCENE_SWATCHES = [
+  'linear-gradient(135deg, #1d4ed8, #38bdf8)',
+  'linear-gradient(135deg, #78350f, #fbbf24)',
+  'linear-gradient(135deg, #d6c7b0, #f5f0e8)',
+  'linear-gradient(135deg, #b91c1c, #f59e0b)',
+  'linear-gradient(135deg, #065f46, #6ee7b7)',
+  'linear-gradient(135deg, #4c1d95, #c084fc)',
 ];
 // 内置 + 设计师自定义（有 ai_poster_limit_set 管理权限者可增删，存库全工作区共享）
 const serverScenes = ref([]);
@@ -829,41 +861,94 @@ const saveLimit = async () => {
   }
 };
 
+// 一键多方案：N 张并发（每张独立 ⚡2+占 1 次日限），选中场景必生成、其余自动搭配不同场景
+const poBatchN = ref(3);
+const poCandidates = ref([]); // { idx, sceneName, url, pending, failed }
+const poDone = ref(0);
+const poTotal = ref(0);
+const poBusyTip = computed(() => {
+  const what = poMode.value === 'pure' ? '整图海报（含文字）' : '海报背景';
+  return poTotal.value > 1
+    ? `AI 正在同时绘制 ${poTotal.value} 张${what}，约 1-2 分钟，完成一张即可先看…`
+    : `AI 正在绘制${what}，约 1-2 分钟…`;
+});
+const pickCandidate = async (c) => {
+  if (!c.url) return;
+  // 先把图备进缓存再切 poBg，避免 watch 重绘时缓存未就绪画出空帧
+  await loadImage(c.url);
+  poBg.value = c.url;
+};
+
+const buildPosterPrompt = (preset) => {
+  const productName = (props.productName || poSub.value || '').trim();
+  const base = `电商风格产品营销海报：参考图中的产品是${productName ? `「${productName}」` : '图中所示产品'}，把它放在${preset.scene}，产品居中偏下完整展示。严格保持参考图产品的外形、结构、颜色与品牌标识，不要增删产品的任何部件（如天线、支架），不要把产品变成其他品类，产品外观保持原样不变，高清商业广告摄影`;
+  if (poMode.value === 'pure') {
+    // 纯 AI 生图：标题/副标题/标签由模型画进图片
+    const title = (poTitle.value || props.title || '').trim();
+    const sub = (poSub.value || props.productName || '').trim();
+    const tags = poTags.value.map((t) => (t ?? '').trim()).filter(Boolean).slice(0, 3);
+    let prompt = base + `，画面顶部三分之一绘制大号醒目的金色立体中文大标题「${title}」`;
+    if (sub) prompt += `，标题下方居中一行白色中文副标题「${sub}」`;
+    if (tags.length) prompt += `，左侧竖排${tags.length}个发光圆角胶囊标签框，分别写「${tags.join('」「')}」`;
+    prompt += `，所有中文文字笔画清晰工整、结构正确、无变形无错字`;
+    return prompt;
+  }
+  return base + `，画面顶部三分之一和左侧留出干净区域用于排版标题文字`;
+};
+
 const generatePosterBg = async () => {
   if (!baseImage.value) return message.warning('请先在配图步骤选定产品底图');
-  poBusy.value = true;
-  poBg.value = '';
-  try {
-    const preset = mergedPresets.value[poPreset.value] ?? mergedPresets.value[0];
-    const productName = (props.productName || poSub.value || '').trim();
-    const base = `电商风格产品营销海报：参考图中的产品是${productName ? `「${productName}」` : '图中所示产品'}，把它放在${preset.scene}，产品居中偏下完整展示。严格保持参考图产品的外形、结构、颜色与品牌标识，不要增删产品的任何部件（如天线、支架），不要把产品变成其他品类，产品外观保持原样不变，高清商业广告摄影`;
-    let prompt = base;
-    if (poMode.value === 'pure') {
-      // 纯 AI 生图：标题/副标题/标签由模型画进图片
-      const title = (poTitle.value || props.title || '').trim();
-      const sub = (poSub.value || props.productName || '').trim();
-      const tags = poTags.value.map((t) => (t ?? '').trim()).filter(Boolean).slice(0, 3);
-      prompt = base + `，画面顶部三分之一绘制大号醒目的金色立体中文大标题「${title}」`;
-      if (sub) prompt += `，标题下方居中一行白色中文副标题「${sub}」`;
-      if (tags.length) prompt += `，左侧竖排${tags.length}个发光圆角胶囊标签框，分别写「${tags.join('」「')}」`;
-      prompt += `，所有中文文字笔画清晰工整、结构正确、无变形无错字`;
-    } else {
-      prompt = base + `，画面顶部三分之一和左侧留出干净区域用于排版标题文字`;
-    }
-    const res = await generateCoverScene(
-      { imageUrl: poRefUrl.value, prompt, width: 1080, height: 1440 },
-      { brandId: brandId.value },
-    );
-    poBg.value = res?.url ?? '';
-    message.success('海报背景已生成，标题/标签可继续调整');
-    // 先等大图加载完成再结束 busy 态，避免首帧画成占位符
-    if (poBg.value) await loadImage(poBg.value);
-    loadPosterLimit();
-  } catch (e) {
-    message.error(e?.response?.data?.msg ?? e?.message ?? 'AI 生成失败');
-  } finally {
-    poBusy.value = false;
+  const presets = mergedPresets.value;
+  if (!presets.length) return message.warning('请先选择海报场景');
+  const n = Math.max(1, Math.min(3, Number(poBatchN.value) || 1));
+  // 场景分配：当前选中场景排第一，其余从预设里洗牌补齐（不重复）
+  const chosen = [presets[poPreset.value] ?? presets[0]];
+  const pool = presets.filter((_, i) => i !== poPreset.value);
+  for (let i = pool.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
   }
+  while (chosen.length < n && pool.length) chosen.push(pool.pop());
+  poCandidates.value = chosen.map((p, idx) => ({ idx, sceneName: p.name, url: '', pending: true, failed: false }));
+  poTotal.value = chosen.length;
+  poDone.value = 0;
+  poBg.value = '';
+  poBusy.value = true;
+  let firstErr = null;
+  await Promise.all(
+    chosen.map(async (preset, idx) => {
+      try {
+        const res = await generateCoverScene(
+          { imageUrl: poRefUrl.value, prompt: buildPosterPrompt(preset), width: 1080, height: 1440 },
+          { brandId: brandId.value },
+        );
+        if (!res?.url) throw new Error(res?.msg || '生成结果为空');
+        poCandidates.value[idx].url = res.url;
+        poCandidates.value[idx].pending = false;
+        poDone.value += 1;
+        // 第一张完成即上预览，不必等全部
+        if (!poBg.value) {
+          poBg.value = res.url;
+          await loadImage(res.url);
+        }
+        loadPosterLimit();
+      } catch (e) {
+        // 单张失败不阻断其他张（生成失败算力后端已按次退回）；全部失败才在收尾统一提示
+        poCandidates.value[idx].pending = false;
+        poCandidates.value[idx].failed = true;
+        if (!firstErr) firstErr = e;
+      }
+    }),
+  );
+  poBusy.value = false;
+  const ok = poCandidates.value.filter((c) => c.url);
+  if (!ok.length) {
+    // 优先透出后端原因（如每日限额已用完——这类拦截本身不扣算力）
+    message.error(firstErr?.response?.data?.msg ?? firstErr?.message ?? 'AI 生成失败（算力已退回），请稍后再试');
+    return;
+  }
+  if (ok.length < poTotal.value) message.warning(`${poTotal.value - ok.length} 张生成失败已退算力，其余 ${ok.length} 张可选用`);
+  else message.success(`已生成 ${ok.length} 张：点击缩略图切换，选满意的微调或直接「选用为封面」`);
 };
 
 // ── 绘制
@@ -1788,6 +1873,103 @@ watch(
   border-color: #3456e6;
   background: #eef4ff;
   color: #3456e6;
+}
+
+/* 场景色彩示意条：按序循环，辅助区分场景不做写实表达 */
+.scene-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  margin-right: 6px;
+  vertical-align: -2px;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+/* ── 一键多方案候选条 ── */
+.po-progress {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  background: rgba(15, 23, 42, 0.78);
+  color: #fff;
+  font-size: 12.5px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.po-candidates {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
+  margin: 12px 0 4px;
+}
+
+.po-cand {
+  position: relative;
+  width: 78px;
+  height: 104px;
+  border-radius: 8px;
+  border: 2px solid #e2e8f0;
+  overflow: hidden;
+  cursor: pointer;
+  background: #f1f5f9;
+  transition: border-color 0.15s;
+}
+
+.po-cand:hover {
+  border-color: #94a3b8;
+}
+
+.po-cand.on {
+  border-color: #3456e6;
+  box-shadow: 0 0 0 2px rgba(52, 86, 230, 0.18);
+}
+
+.po-cand img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.po-cand-wait {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: #94a3b8;
+  font-size: 12px;
+  background: repeating-linear-gradient(45deg, #f1f5f9, #f1f5f9 8px, #e8edf3 8px, #e8edf3 16px);
+}
+
+.po-cand-wait.failed {
+  color: #dc2626;
+  font-size: 11px;
+  text-align: center;
+  line-height: 1.4;
+  padding: 4px;
+}
+
+.po-cand-scene {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(15, 23, 42, 0.62);
+  color: #fff;
+  font-size: 10.5px;
+  text-align: center;
+  padding: 2px 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .swatch-row {
