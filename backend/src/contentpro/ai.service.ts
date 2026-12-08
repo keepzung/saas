@@ -68,6 +68,10 @@ const asArr = (v: unknown): string[] => {
   return [];
 };
 
+// 乱码护栏：模型偶发输出乱字符（替换符/私用区/生僻扩展区汉字/控制符/经典乱码串/同字6连），命中即视为本次生成失败走回退
+const GARBLED_RE =
+  /[\uE000-\uF8FF\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]|[\u{20000}-\u{2FFFF}]|锟斤拷|烫烫烫|([\u4e00-\u9fff])\1{5,}/u;
+
 @Injectable()
 export class AiService {
   private readonly logger = new Logger(AiService.name);
@@ -350,35 +354,39 @@ export class AiService {
       : persona;
 
     if (this.enabled()) {
-      try {
-        return await this.callLlm({
-          productName,
-          knowledge,
-          strategyName: strategy?.name,
-          persona: effectivePersona,
-          sellingPoints,
-          audience,
-          directionName,
-          directionDescription: input.directionName
-            ? directions?.find((d) => d.name === input.directionName)?.description
-            : undefined,
-          wordCount: input.wordCount ?? undefined,
-          extra: input.extra,
-          noteKind,
-          style,
-          form,
-          templates,
-          strategyPrompt: strategyPromptFilled,
-          strategyMode: sMode,
-          formatText: sFormatText,
-          sampleNotes: sSampleNotes,
-          requiredTags: sRequiredTags,
-          forbidden: sForbidden,
-          tone: sTone,
-        });
-      } catch (e) {
-        this.logger.warn(`LLM 生成失败回退模板: ${e?.message ?? e}`);
+      // 最多两次：乱码护栏命中 / 429 限流 / 偶发解析失败时先重试 LLM，仍失败才回退模板
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          return await this.callLlm({
+            productName,
+            knowledge,
+            strategyName: strategy?.name,
+            persona: effectivePersona,
+            sellingPoints,
+            audience,
+            directionName,
+            directionDescription: input.directionName
+              ? directions?.find((d) => d.name === input.directionName)?.description
+              : undefined,
+            wordCount: input.wordCount ?? undefined,
+            extra: input.extra,
+            noteKind,
+            style,
+            form,
+            templates,
+            strategyPrompt: strategyPromptFilled,
+            strategyMode: sMode,
+            formatText: sFormatText,
+            sampleNotes: sSampleNotes,
+            requiredTags: sRequiredTags,
+            forbidden: sForbidden,
+            tone: sTone,
+          });
+        } catch (e) {
+          this.logger.warn(`LLM 生成失败(第${attempt}次): ${e?.message ?? e}`);
+        }
       }
+      this.logger.warn('LLM 连续失败，回退模板生成');
     }
     const fallback = this.templateCompose({
       productName,
@@ -560,6 +568,9 @@ export class AiService {
       const content = String(o.content ?? '');
       const tags = asArr(o.tags).map((t) => t.replace(/^#/, ''));
       if (!titles.length || !content) return null;
+      if (titles.some((t) => GARBLED_RE.test(t)) || GARBLED_RE.test(content)) {
+        return null;
+      }
       return { titles, content, tags };
     } catch {
       return null;

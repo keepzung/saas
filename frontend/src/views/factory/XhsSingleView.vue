@@ -131,7 +131,7 @@
         <a-spin :spinning="generating" tip="AI 正在写作中...">
           <div class="article-card">
             <div class="ac-head">
-              <span class="ac-badge">已完成写作思考</span>
+              <span class="ac-badge">{{ generating ? 'AI 正在构思文案...' : '已完成写作思考' }}</span>
               <span
                 v-if="aiScore != null"
                 class="ai-score-badge"
