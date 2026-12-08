@@ -477,7 +477,7 @@ async function main() {
       const j = await res.json();
       const list = Array.isArray(j) ? j : j?.data;
       const scoped = (Array.isArray(list) ? list : []).filter((x) => x?.patrol?.inScope)
-        .map((x) => ({ brandId: x.brandId, coverThreshold: x.patrol?.coverThreshold ?? 15 }));
+        .map((x) => ({ brandId: x.brandId, coverThreshold: x.patrol?.coverThreshold ?? 15, notInDbThreshold: x.patrol?.notInDbThreshold ?? 20 }));
       return scoped.length ? scoped : FALLBACK;
     } catch {
       return FALLBACK;
@@ -571,7 +571,7 @@ async function main() {
         where: { brandId, syncType: 'note_values_refresh', createdAt: { gte: ago(4) } },
         orderBy: { createdAt: 'desc' }, select: { fetched: true, upserted: true, createdAt: true },
       });
-      if (vref && vref.fetched - vref.upserted > 20) {
+      if (vref && vref.fetched - vref.upserted > (PATROL_SCOPE.find((x) => x.brandId === brandId)?.notInDbThreshold ?? 20)) {
         anomalies.push(`L5 笔记漏拉: values-refresh not_in_db=${vref.fetched - vref.upserted} (${shDateTime(vref.createdAt)})`);
         detail['not_in_db'] = vref.fetched - vref.upserted;
       }

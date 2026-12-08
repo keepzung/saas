@@ -51,6 +51,8 @@ export interface BrandPatrolProfile {
   inScope: boolean;
   /** 封面缺失率告警阈值(默认 15,单位 %) */
   coverThreshold?: number;
+  /** not_in_db 阈值: 格力仅收录监控账号, MCC 视图含组织全量, 口径差异非漏拉 */
+  notInDbThreshold?: number;
 }
 
 export interface BrandProfile {
@@ -149,7 +151,7 @@ export const PROFILES: Record<number, BrandProfile> = {
     channels: { spark: true, partner: false, pro: false, laigu: false },
     funnel: { caliber: 'note_pm' },
     notes: { mode: 'daily_partition', monitorScopeOnly: true },
-    patrol: { inScope: true, coverThreshold: 70 },
+    patrol: { inScope: true, coverThreshold: 70, notInDbThreshold: 5000 },
   },
 };
 
