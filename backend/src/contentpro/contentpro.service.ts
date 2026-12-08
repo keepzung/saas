@@ -585,14 +585,15 @@ export class ContentproService {
     await this.quota.consume(input.brandId, 1, userId, '单篇生成');
     try {
       const result = await this.ai.generateArticle(input);
-      // AI 预审闸门：非 pass 一律带问题清单自动改写一次（含违禁词命中），改不掉才进人工终审
+      // AI 预审闸门：仅「合规规则命中」或「score<70」才带问题清单自动改写一次；
+      // 70-74 分的轻度瑕疵不再重写（曾 <75 即重写，导致多数请求走 4 次串行 LLM 调用、延迟翻倍），改不掉才进人工终审
       let audit = await this.ai.preReview({
         brandId: input.brandId,
         title: result.titles[0] ?? '',
         content: result.content,
         noteKind: input.noteKind,
       });
-      if (audit.verdict !== 'pass') {
+      if (audit.score < 70 || audit.ruleHits.length) {
         const blockedWords = audit.ruleHits.filter((h) => h.action === 'block').map((h) => h.matched);
         const avoidHint = blockedWords.length
           ? `以下词语禁止出现（命中会被拦截）：${blockedWords.join('、')}；请换用合规表述`

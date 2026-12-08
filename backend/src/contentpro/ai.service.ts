@@ -114,7 +114,7 @@ export class AiService {
     return null;
   }
 
-  async chatJson<T>(system: string, user: string, temperature = 0.3): Promise<T> {
+  async chatJson<T>(system: string, user: string, temperature = 0.3, maxTokens?: number): Promise<T> {
     const call = async (strict: boolean): Promise<string> => {
       const res = await fetch(`${this.llmBase()}/chat/completions`, {
         method: 'POST',
@@ -129,6 +129,7 @@ export class AiService {
             { role: 'user', content: user },
           ],
           temperature,
+          ...(maxTokens ? { max_tokens: maxTokens } : {}),
         }),
       });
       if (!res.ok) throw new Error(`LLM http ${res.status}`);
@@ -718,6 +719,7 @@ export class AiService {
         'brandFit 品牌调性符合度（贴合品牌定调与话术规范）、sellingAccuracy 卖点准确性（无虚构夸大，卖点覆盖合理）、',
         'compliance 合规性（广告法/平台规则：绝对化用语、虚假承诺、价格违规表述等）、originality 原创度（非模板套话）、platformFit 平台适配度（小红书/抖音内容形态）。',
         '输出严格 JSON：{"total":0-100,"brandFit":0,"sellingAccuracy":0,"compliance":0,"originality":0,"platformFit":0,"issues":["问题1"],"suggestion":"改进建议"}',
+        'issues 最多 3 条、每条不超过 20 字；suggestion 不超过 50 字；只输出 JSON，不要复述正文。',
       ].join('\n');
       type PreReviewLlmJson = {
         total?: unknown;
@@ -742,6 +744,7 @@ export class AiService {
         sys,
         user,
         0.2,
+        300,
       );
       const clamp = (n: unknown) => Math.max(0, Math.min(100, Math.round(Number(n) || 0)));
       const dims = {
