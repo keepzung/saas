@@ -407,6 +407,8 @@ const days = ref(30);
 const dateRange = ref(null);
 // 实际参与查询的区间：仅快捷档位或「搜索」按钮会更新，改日期不再即时生效
 const appliedDateRange = ref(null);
+// range-picker 带 value-format，模型是 'YYYY-MM-DD' 字符串；兼容历史 dayjs 值统一归一化
+const fmtDay = (v) => (v && typeof v.format === 'function' ? v.format('YYYY-MM-DD') : v ? String(v) : '');
 // 自定义区间改完不立即查询，等「搜索」按钮提交（防只改开始日期触发混合区间）
 function onDateRangeChangeDraft() {
   /* 草稿态：不触发查询 */
@@ -415,15 +417,15 @@ const rangeDirty = computed(
   () =>
     !appliedDateRange.value?.[0] ||
     !dateRange.value?.[0] ||
-    appliedDateRange.value[0]?.format('YYYY-MM-DD') !== dateRange.value[0]?.format('YYYY-MM-DD') ||
-    appliedDateRange.value[1]?.format('YYYY-MM-DD') !== dateRange.value[1]?.format('YYYY-MM-DD'),
+    fmtDay(appliedDateRange.value[0]) !== fmtDay(dateRange.value[0]) ||
+    fmtDay(appliedDateRange.value[1]) !== fmtDay(dateRange.value[1]),
 );
 function applyRange() {
   if (!dateRange.value?.[0] || !dateRange.value[1]) {
     message.warning('请选择完整的开始和结束日期');
     return;
   }
-  if (dateRange.value[0].isAfter(dateRange.value[1])) {
+  if (fmtDay(dateRange.value[0]) > fmtDay(dateRange.value[1])) {
     message.warning('开始日期不能晚于结束日期');
     return;
   }
