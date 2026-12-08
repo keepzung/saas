@@ -258,6 +258,11 @@ const routes = [
         meta: { title: '素材库' },
       },
       {
+        path: '/content-pro/config/poster-templates',
+        component: () => import('../views/factory/PosterTemplateView.vue'),
+        meta: { title: '海报模板' },
+      },
+      {
         path: '/content-pro/config/strategies',
         component: () => import('../views/factory/StrategyView.vue'),
         meta: { title: '创作策略Pro' },

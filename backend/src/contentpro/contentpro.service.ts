@@ -717,6 +717,156 @@ export class ContentproService {
     return { id };
   }
 
+  // ─── 海报模板（管理员自定义：底图 + 图层；前台选模板填字本地合成）────
+  /** 普通用户只看启用模板；有管理权限者看全部 */
+  async posterTemplates(brandId: number, userId: number) {
+    const canManage = await this.quota.aiPosterCanManage(userId);
+    const list = await this.prisma.posterTemplate.findMany({
+      where: { brandId, ...(canManage ? {} : { enabled: true }) },
+      orderBy: [{ sort: 'asc' }, { id: 'desc' }],
+    });
+    return {
+      canManage,
+      list: list.map((t) => ({
+        id: t.id,
+        name: t.name,
+        category: t.category,
+        backgroundUrl: t.backgroundUrl,
+        bgColor: t.bgColor,
+        scenePrompt: t.scenePrompt,
+        allowAiBg: t.allowAiBg,
+        layers: t.layers,
+        previewUrl: t.previewUrl,
+        enabled: t.enabled,
+        sort: t.sort,
+      })),
+    };
+  }
+
+  /** 图层清洗：数值夹取、白名单样式、长度截断——渲染端与后台编辑器共用同一份结构 */
+  private normalizeLayers(raw: unknown): Prisma.InputJsonValue {
+    if (!Array.isArray(raw)) throw new BadRequestException('图层数据无效');
+    const clamp = (v: unknown, d: number, min: number, max: number) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : d;
+    };
+    const str = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
+    const TEXT_STYLES = ['plain', 'stroke', 'band', 'highlight', 'gold', 'shadow3d', 'neon', 'hollow'];
+    const out = raw.slice(0, 30).map((item, i) => {
+      if (!item || typeof item !== 'object') throw new BadRequestException('图层数据无效');
+      const L = item as Record<string, unknown>;
+      const id = str(L.id, 40) || `l${i + 1}`;
+      if (L.kind === 'image') {
+        return {
+          id,
+          kind: 'image' as const,
+          label: str(L.label, 12) || `图片${i + 1}`,
+          url: str(L.url, 500),
+          dynamic: L.dynamic === true,
+          x: clamp(L.x, 0.5, 0, 1),
+          y: clamp(L.y, 0.6, 0, 1),
+          w: clamp(L.w, 0.5, 0.05, 1),
+          h: clamp(L.h, 0.3, 0.05, 1),
+          radius: clamp(L.radius, 0.02, 0, 0.5),
+          rotation: clamp(L.rotation, 0, -180, 180),
+          opacity: clamp(L.opacity, 1, 0.1, 1),
+          fit: L.fit === 'contain' ? ('contain' as const) : ('cover' as const),
+        };
+      }
+      const style = String(L.style ?? 'plain');
+      const align = String(L.align ?? 'center');
+      const color = String(L.color ?? '#ffffff');
+      return {
+        id,
+        kind: 'text' as const,
+        label: str(L.label, 12) || `文字${i + 1}`,
+        text: str(L.text, 120),
+        font: str(L.font, 60) || '"Microsoft YaHei"',
+        size: clamp(L.size, 0.08, 0.02, 0.3),
+        color: /^#[0-9a-fA-F]{3,8}$/.test(color) ? color : '#ffffff',
+        style: TEXT_STYLES.includes(style) ? style : 'plain',
+        x: clamp(L.x, 0.5, 0, 1),
+        y: clamp(L.y, 0.5, 0, 1),
+        align: ['center', 'left', 'right'].includes(align) ? align : 'center',
+        maxWidth: clamp(L.maxWidth, 0.86, 0.2, 1),
+        maxLines: Math.round(clamp(L.maxLines, 3, 1, 6)),
+        lineHeight: clamp(L.lineHeight, 1.3, 1, 2),
+        rotation: clamp(L.rotation, 0, -180, 180),
+        opacity: clamp(L.opacity, 1, 0.1, 1),
+      };
+    });
+    return out as unknown as Prisma.InputJsonValue;
+  }
+
+  async savePosterTemplate(
+    brandId: number,
+    userId: number,
+    dto: {
+      name?: string;
+      category?: string;
+      backgroundUrl?: string;
+      bgColor?: string;
+      scenePrompt?: string;
+      allowAiBg?: boolean;
+      layers?: unknown;
+      previewUrl?: string;
+      enabled?: boolean;
+      sort?: number;
+    },
+    id?: number,
+  ) {
+    if (!(await this.quota.aiPosterCanManage(userId))) throw new ForbiddenException('无模板管理权限');
+    const name = (dto.name ?? '').trim().slice(0, 30);
+    const isUrl = (v: string) => /^\/uploads\//.test(v) || /^https?:\/\//.test(v);
+    if (id) {
+      const row = await this.prisma.posterTemplate.findFirst({ where: { id, brandId } });
+      if (!row) throw new BadRequestException('模板不存在');
+      const data: Prisma.PosterTemplateUpdateInput = {};
+      if (dto.name !== undefined) {
+        if (!name) throw new BadRequestException('模板名不能为空');
+        data.name = name;
+      }
+      if (dto.category !== undefined) data.category = (dto.category ?? '').trim().slice(0, 12) || null;
+      if (dto.backgroundUrl !== undefined)
+        data.backgroundUrl = dto.backgroundUrl && isUrl(dto.backgroundUrl) ? dto.backgroundUrl : null;
+      if (dto.bgColor !== undefined) data.bgColor = /^#[0-9a-fA-F]{3,8}$/.test(dto.bgColor) ? dto.bgColor : '#0f172a';
+      if (dto.scenePrompt !== undefined) data.scenePrompt = (dto.scenePrompt ?? '').trim().slice(0, 500) || null;
+      if (dto.allowAiBg !== undefined) data.allowAiBg = dto.allowAiBg === true;
+      if (dto.layers !== undefined) data.layers = this.normalizeLayers(dto.layers);
+      if (dto.previewUrl !== undefined) data.previewUrl = dto.previewUrl && isUrl(dto.previewUrl) ? dto.previewUrl : null;
+      if (dto.enabled !== undefined) data.enabled = dto.enabled !== false;
+      if (dto.sort !== undefined) data.sort = Math.round(Number(dto.sort)) || 99;
+      await this.prisma.posterTemplate.update({ where: { id }, data });
+      return { id };
+    }
+    if (!name) throw new BadRequestException('模板名不能为空');
+    const row = await this.prisma.posterTemplate.create({
+      data: {
+        brandId,
+        name,
+        category: (dto.category ?? '').trim().slice(0, 12) || null,
+        backgroundUrl: dto.backgroundUrl && isUrl(dto.backgroundUrl) ? dto.backgroundUrl : null,
+        bgColor: dto.bgColor && /^#[0-9a-fA-F]{3,8}$/.test(dto.bgColor) ? dto.bgColor : '#0f172a',
+        scenePrompt: (dto.scenePrompt ?? '').trim().slice(0, 500) || null,
+        allowAiBg: dto.allowAiBg === true,
+        layers: this.normalizeLayers(dto.layers),
+        previewUrl: dto.previewUrl && isUrl(dto.previewUrl) ? dto.previewUrl : null,
+        enabled: dto.enabled !== false,
+        sort: Math.round(Number(dto.sort ?? 99)) || 99,
+        createdById: userId,
+      },
+    });
+    return { id: row.id };
+  }
+
+  async deletePosterTemplate(brandId: number, userId: number, id: number) {
+    if (!(await this.quota.aiPosterCanManage(userId))) throw new ForbiddenException('无模板管理权限');
+    const row = await this.prisma.posterTemplate.findFirst({ where: { id, brandId } });
+    if (!row) throw new BadRequestException('模板不存在');
+    await this.prisma.posterTemplate.delete({ where: { id } });
+    return { id };
+  }
+
   // ─── 特效配色（压字/AI海报标题特效的颜色参数）────────────────────
   /** 未配置时返回 null 让前端走默认；canManage 供前端显隐配色编辑器 */
   async effectTheme(brandId: number, userId: number) {

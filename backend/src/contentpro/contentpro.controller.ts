@@ -322,6 +322,64 @@ export class ContentproController {
     return this.service.deletePosterScene(Number(brandId ?? 1), user.id, id);
   }
 
+  // ─── 海报模板（管理员自定义：底图+图层；前台选模板填字本地合成）──────
+  @Get('content-pro/poster-templates')
+  posterTemplates(@Req() req: Request, @Query('brandId') brandId?: string) {
+    const user = req.user as { id: number };
+    return this.service.posterTemplates(Number(brandId ?? 1), user.id);
+  }
+
+  @Post('content-pro/poster-templates')
+  createPosterTemplate(
+    @Req() req: Request,
+    @Query('brandId') brandId?: string,
+    @Body()
+    body?: {
+      name?: string;
+      category?: string;
+      backgroundUrl?: string;
+      bgColor?: string;
+      scenePrompt?: string;
+      allowAiBg?: boolean;
+      layers?: unknown;
+      previewUrl?: string;
+      enabled?: boolean;
+      sort?: number;
+    },
+  ) {
+    const user = req.user as { id: number };
+    return this.service.savePosterTemplate(Number(brandId ?? 1), user.id, body ?? {});
+  }
+
+  @Put('content-pro/poster-templates/:id')
+  updatePosterTemplate(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: Request,
+    @Query('brandId') brandId?: string,
+    @Body()
+    body?: {
+      name?: string;
+      category?: string;
+      backgroundUrl?: string;
+      bgColor?: string;
+      scenePrompt?: string;
+      allowAiBg?: boolean;
+      layers?: unknown;
+      previewUrl?: string;
+      enabled?: boolean;
+      sort?: number;
+    },
+  ) {
+    const user = req.user as { id: number };
+    return this.service.savePosterTemplate(Number(brandId ?? 1), user.id, body ?? {}, id);
+  }
+
+  @Delete('content-pro/poster-templates/:id')
+  deletePosterTemplate(@Param('id', ParseIntPipe) id: number, @Req() req: Request, @Query('brandId') brandId?: string) {
+    const user = req.user as { id: number };
+    return this.service.deletePosterTemplate(Number(brandId ?? 1), user.id, id);
+  }
+
   // ─── 特效配色（压字/AI海报标题特效）───────────────────────────────
   @Get('content-pro/effect-theme')
   effectTheme(@Req() req: Request, @Query('brandId') brandId?: string) {

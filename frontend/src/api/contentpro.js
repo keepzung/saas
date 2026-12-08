@@ -134,6 +134,19 @@ export const getEffectTheme = (params) =>
 export const setEffectTheme = (data, params) =>
   request.put('/content-pro/effect-theme', data, { params });
 
+// 海报模板（管理员自定义：底图+图层；前台选模板填字，文字本地合成）
+export const getPosterTemplates = (params) =>
+  request.get('/content-pro/poster-templates', { params });
+
+export const createPosterTemplate = (data, params) =>
+  request.post('/content-pro/poster-templates', data, { params });
+
+export const updatePosterTemplate = (id, data, params) =>
+  request.put(`/content-pro/poster-templates/${id}`, data, { params });
+
+export const deletePosterTemplate = (id, params) =>
+  request.delete(`/content-pro/poster-templates/${id}`, { params });
+
 export const getXhsHistory = (params) =>
   request.get('/content-pro/history/xhs', { params });
 

@@ -1270,6 +1270,27 @@ model PosterScene {
   @@index([brandId])
 }
 
+// 海报模板（管理员自定义：底图 + 图层 JSON；前台选模板填字，文字本地合成杜绝 AI 幻觉）
+model PosterTemplate {
+  id            Int      @id @default(autoincrement())
+  brandId       Int
+  name          String
+  category      String?
+  backgroundUrl String?
+  bgColor       String   @default("#0f172a")
+  scenePrompt   String?  @db.Text
+  allowAiBg     Boolean  @default(false)
+  layers        Json
+  previewUrl    String?
+  enabled       Boolean  @default(true)
+  sort          Int      @default(99)
+  createdById   Int?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([brandId])
+}
+
 // ─── 内容创作任务（任务分发）───────────────────────────────────────────
 
 model ContentTask {

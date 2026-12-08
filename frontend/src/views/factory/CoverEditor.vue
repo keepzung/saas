@@ -26,8 +26,88 @@
         <button class="ce-close" type="button" title="返回上一步（Esc）" @click="$emit('close')"><CloseOutlined /></button>
       </div>
 
+      <!-- ── 模板：选后台自定义模板，改文字本地合成（文字永不变形）── -->
+      <div v-if="activeTab === 'tpl'" class="ce-body editor">
+        <div class="ed-left">
+          <div class="ed-section-label">模板海报</div>
+          <div class="ed-tip">选择管理员配置好的模板，改几个字直接出图——文字由本地引擎合成，笔画永远清晰，不会像纯 AI 出图那样出现错字变形。</div>
+
+          <!-- ① 模板选择 -->
+          <div class="ed-field">
+            <div class="ed-label">选择模板</div>
+            <div v-if="tplList.length" class="tpl-grid">
+              <div
+                v-for="t in tplList"
+                :key="t.id"
+                class="tpl-card"
+                :class="{ on: t.id === tplId }"
+                @click="selectTpl(t)"
+              >
+                <img v-if="t.previewUrl" :src="t.previewUrl" />
+                <span v-else class="tpl-empty-preview">{{ t.name }}</span>
+                <span class="tpl-name">{{ t.name }}</span>
+                <span v-if="t.category" class="tpl-cat">{{ t.category }}</span>
+              </div>
+            </div>
+            <div v-else class="tpl-none">管理员还没有配置海报模板，可先用「AI 海报」生成。</div>
+          </div>
+
+          <template v-if="tpl">
+            <!-- ② 文案（每个文字层一个输入框） -->
+            <div class="grp-title">文案</div>
+            <div v-for="l in tplTextLayers" :key="l.id" class="ed-field">
+              <div class="ed-label">{{ l.label }}</div>
+              <a-textarea
+                v-if="(l.maxLines || 3) > 1"
+                v-model:value="tplValues[l.id]"
+                :rows="2"
+                :maxlength="120"
+                :placeholder="l.text || '请输入' + l.label"
+                class="auto-size"
+              />
+              <a-input v-else v-model:value="tplValues[l.id]" :maxlength="60" :placeholder="l.text || '请输入' + l.label" />
+            </div>
+
+            <!-- ③ 产品图位（模板留的产品窗，可换本篇图片） -->
+            <template v-if="tplDynLayers.length">
+              <div class="grp-title">产品图</div>
+              <div class="ed-field" v-for="l in tplDynLayers" :key="l.id">
+                <div class="ed-label">{{ l.label }}（点选本篇图片）</div>
+                <div class="pick-grid" style="grid-template-columns: repeat(5, 1fr)">
+                  <div
+                    v-for="(img, i) in images"
+                    :key="img.url"
+                    class="pick-cell"
+                    :class="{ selected: tplImages[l.id] === img.url }"
+                    @click="tplImages[l.id] = img.url"
+                  >
+                    <img :src="img.url" />
+                    <span v-if="tplImages[l.id] === img.url" class="pick-idx">✓</span>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <!-- ④ AI 换底图（模板允许时）：文字不动，只重绘背景 -->
+            <template v-if="tpl.allowAiBg && tpl.scenePrompt">
+              <div class="grp-title">底图</div>
+              <div class="ed-field">
+                <a-button block :loading="tplAiBusy" @click="tplRegenBg">✦ AI 换一张底图（⚡2，文字保持清晰）</a-button>
+                <div v-if="tplBg" class="tpl-bg-hint">已用 AI 新底图。<a @click="tplBg = ''">恢复模板原底图</a></div>
+              </div>
+            </template>
+          </template>
+        </div>
+        <div class="ed-right">
+          <canvas ref="previewCanvas" width="540" height="720" class="preview-canvas"></canvas>
+          <div class="ed-actions">
+            <a-button type="primary" size="large" class="use-btn" :loading="uploading" :disabled="!tpl" @click="applyCanvas">选用为封面</a-button>
+          </div>
+        </div>
+      </div>
+
       <!-- ── 压字：当前图全幅做底，标题压在图上 ── -->
-      <div v-if="activeTab === 'yazi'" class="ce-body editor">
+      <div v-else-if="activeTab === 'yazi'" class="ce-body editor">
         <div class="ed-left">
           <div class="ed-section-label">压字设置</div>
           <div class="ed-tip">当前选中的图片全幅铺满封面，标题文字直接压在图上。右侧实时预览，调整满意后点「选用为封面」。</div>
@@ -426,7 +506,23 @@ import {
   deletePosterScene,
   getEffectTheme,
   setEffectTheme,
+  getPosterTemplates,
 } from '../../api/contentpro';
+import {
+  FONT_OPTIONS,
+  FX_DEFAULTS,
+  ensureFont,
+  ensureTemplateFonts,
+  fontStr,
+  hexToRgba,
+  wrapByMeasure,
+  drawText,
+  paintFx,
+  drawCoverFit,
+  loadImage,
+  getCachedImage,
+  drawTemplate,
+} from './posterRender';
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -452,8 +548,9 @@ const brandId = computed(() => auth.currentBrandId ?? 1);
 const previewCanvas = ref(null);
 const uploading = ref(false);
 
-// ── 页签：AI 一键出图为主路径（默认进 AI 海报），压字/大字报/拼图为生成后的微调工具
+// ── 页签：有模板时默认走模板（最快出图路径），AI 海报为主路径，压字/大字报/拼图为生成后的微调工具
 const tabs = [
+  { key: 'tpl', name: '模板' },
   { key: 'poster', name: 'AI 海报' },
   { key: 'scene', name: 'AI 场景' },
   { key: 'yazi', name: '压字' },
@@ -498,35 +595,7 @@ const importCk = async () => {
   }
 };
 
-// ── 图片缓存
-const imgCache = new Map();
-const loadImage = (url) =>
-  new Promise((resolve) => {
-    if (!url) return resolve(null);
-    if (imgCache.has(url)) return resolve(imgCache.get(url));
-    // 大图（AI 生成可达 10MB+）弱网下首次可能失败，自动重试 2 次
-    const attempt = (left) => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        imgCache.set(url, img);
-        resolve(img);
-      };
-      img.onerror = () => {
-        if (left > 0) setTimeout(() => attempt(left - 1), 1500);
-        else resolve(null);
-      };
-      img.src = url;
-    };
-    attempt(2);
-  });
-
-const drawCoverFit = (ctx, img, x, y, w, h) => {
-  const scale = Math.max(w / img.width, h / img.height);
-  const dw = img.width * scale;
-  const dh = img.height * scale;
-  ctx.drawImage(img, x - dw / 2, y - dh / 2, dw, dh);
-};
+// ── 图片缓存与绘制原语（posterRender 共享模块：压字/AI海报/模板页签共用）
 
 // 统一画布坐标：所有绘制按 (ctx, W, H) 相对布局，预览 540×720 与导出 1080×1440 共用
 const SCENE_PRESETS = [
@@ -566,6 +635,88 @@ const togglePick = (i) => {
   if (idx > -1) pickSet.value.splice(idx, 1);
   else if (pickSet.value.length < 4) pickSet.value.push(i);
   else message.warning('最多选 4 张');
+};
+
+// ── 模板海报：后台自定义模板（底图+图层），前台填字本地合成
+const tplList = ref([]);
+const tplId = ref(null);
+const tplValues = ref({}); // { layerId: 文字内容 }
+const tplImages = ref({}); // { layerId: 图片url }（动态产品窗替换）
+const tplBg = ref(''); // AI 重绘底图（覆盖模板原底图）
+const tplAiBusy = ref(false);
+const tpl = computed(() => tplList.value.find((t) => t.id === tplId.value) || null);
+const tplTextLayers = computed(() => (tpl.value?.layers ?? []).filter((l) => l.kind === 'text'));
+const tplDynLayers = computed(() => (tpl.value?.layers ?? []).filter((l) => l.kind === 'image' && l.dynamic));
+
+const loadPosterTemplates = async () => {
+  try {
+    const r = await getPosterTemplates({ brandId: brandId.value });
+    tplList.value = r?.list ?? [];
+  } catch {
+    tplList.value = []; // 模板接口异常不阻塞其他页签
+  }
+};
+
+const selectTpl = async (t) => {
+  tplId.value = t.id;
+  const values = {};
+  const texts = (t.layers ?? []).filter((l) => l.kind === 'text');
+  texts.forEach((l, i) => {
+    // 第一个文字层默认带入文章标题，其余用模板默认文案
+    values[l.id] = i === 0 ? (props.title || l.text || '') : (l.text || '');
+  });
+  tplValues.value = values;
+  const imgs = {};
+  (t.layers ?? []).filter((l) => l.kind === 'image' && l.dynamic).forEach((l) => {
+    imgs[l.id] = images.value[0]?.url || l.url || '';
+  });
+  tplImages.value = imgs;
+  tplBg.value = '';
+  await ensureTemplateFonts(t);
+  drawPreview();
+};
+
+// AI 换底图：只重绘背景层，文字图层保持本地合成（防幻觉的核心路径）
+const tplRegenBg = async () => {
+  const t = tpl.value;
+  if (!t?.scenePrompt?.trim()) return message.warning('该模板未配置底图提示词');
+  const ref = Object.values(tplImages.value)[0] || images.value[0]?.url || baseImage.value;
+  if (!ref) return message.warning('请先选择产品参考图');
+  tplAiBusy.value = true;
+  try {
+    const res = await generateCoverScene(
+      { imageUrl: ref, prompt: t.scenePrompt.trim(), width: 1080, height: 1440 },
+      { brandId: brandId.value },
+    );
+    if (!res?.url) throw new Error(res?.msg || '生成结果为空');
+    tplBg.value = res.url;
+    await loadImage(res.url);
+    loadPosterLimit();
+    message.success('底图已重绘，文字保持本地合成');
+  } catch (e) {
+    message.error(e?.response?.data?.msg ?? e?.message ?? 'AI 生成失败');
+  } finally {
+    tplAiBusy.value = false;
+  }
+};
+
+const drawTpl = async (ctx, W, H) => {
+  if (!tpl.value) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = `600 ${W * 0.042}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tplList.value.length ? '左侧选择模板开始' : '管理员还没配置海报模板', W / 2, H / 2);
+    return;
+  }
+  await drawTemplate(ctx, W, H, tpl.value, {
+    values: tplValues.value,
+    imgMap: tplImages.value,
+    bgUrl: tplBg.value || undefined,
+    theme: fxTheme.value,
+  });
 };
 
 // ── AI 场景
@@ -638,18 +789,6 @@ const loadPosterScenes = async () => {
 };
 
 // ── 特效配色（荧光块/霓虹光/金色渐变，按工作区配置；有管理权限者可调）
-const FX_DEFAULTS = {
-  highlight: '#fde047',
-  neon: '#22d3ee',
-  gold: ['#fff8d6', '#fbbf24', '#d97706'],
-  goldStroke: '#78350f',
-};
-const hexToRgba = (hex, a) => {
-  const m = String(hex ?? '').replace('#', '');
-  const full = m.length === 3 ? m.split('').map((c) => c + c).join('') : m;
-  const n = parseInt(full || '000000', 16);
-  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
-};
 const fxTheme = ref({
   highlight: FX_DEFAULTS.highlight,
   neon: FX_DEFAULTS.neon,
@@ -715,38 +854,11 @@ const poFx = ref('gold');
 const poBusy = ref(false);
 
 // ── 字体（压字 + AI 海报标题共用）：含手写体；霞鹜文楷为本地自托管 webfont
-const FONT_OPTIONS = [
-  { label: '默认雅黑', value: '"Microsoft YaHei"' },
-  { label: '楷体（手写感）', value: 'KaiTi, STKaiti' },
-  { label: '华文行楷（手写）', value: 'STXingkai, KaiTi' },
-  { label: '霞鹜文楷（手写）', value: '"LXGW WenKai", KaiTi' },
-  { label: '隶书', value: 'LiSu, KaiTi' },
-  { label: '幼圆', value: 'YouYuan, "Microsoft YaHei"' },
-  { label: '宋体', value: 'SimSun, serif' },
-];
 const designerFont = ref('"Microsoft YaHei"');
 const designerFontCss = () => `${designerFont.value}, "PingFang SC", "Microsoft YaHei", sans-serif`;
-const fontStr = (size, family) => `${family && family.includes('LXGW') ? 700 : 900} ${size}px ${family || designerFontCss()}`;
-// 选霞鹜文楷时按需注入自托管 css 并等待字体就绪
-const FONT_CSS = { '"LXGW WenKai", KaiTi': '/fonts/lxgw/lxgwwenkai-bold.css' };
-let loadedFontCss = '';
+// 切字体：霞鹜文楷按需注入自托管 css 并等就绪后重绘
 watch(designerFont, async () => {
-  const href = FONT_CSS[designerFont.value];
-  if (href && loadedFontCss !== href) {
-    loadedFontCss = href;
-    await new Promise((resolve) => {
-      const link = document.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = href;
-      link.onload = () => resolve();
-      link.onerror = () => resolve();
-      document.head.appendChild(link);
-      setTimeout(resolve, 5000);
-    });
-    try {
-      await Promise.race([document.fonts.load('700 40px "LXGW WenKai"'), new Promise((r) => setTimeout(r, 4000))]);
-    } catch {}
-  }
+  await ensureFont(designerFont.value);
   drawPreview();
 });
 
@@ -965,22 +1077,7 @@ const generatePosterBg = async () => {
   else message.success(`已生成 ${ok.length} 张：点击缩略图切换，选满意的微调或直接「选用为封面」`);
 };
 
-// ── 绘制
-const drawText = (ctx, str, x, y, size, color, style) => {
-  ctx.save();
-  ctx.font = `900 ${size}px "PingFang SC", "Microsoft YaHei", sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  if (style === 'stroke') {
-    ctx.lineWidth = size / 6;
-    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
-    ctx.lineJoin = 'round';
-    ctx.strokeText(str, x, y);
-  }
-  ctx.fillStyle = color;
-  ctx.fillText(str, x, y);
-  ctx.restore();
-};
+// ── 绘制（drawText/paintFx/wrapByMeasure 等原语见 posterRender 共享模块）
 
 // 压字特效样式清单
 const YZ_STYLES = [
@@ -994,91 +1091,8 @@ const YZ_STYLES = [
   { value: 'hollow', label: '镂空描边' },
 ];
 
-// 特效字：按样式渲染单行文字（坐标为画布单位，预览/导出等比缩放）
-const paintFx = (ctx, str, x, y, size, style, isSub, family) => {
-  ctx.save();
-  ctx.font = fontStr(size, family);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  switch (style) {
-    case 'highlight':
-      ctx.fillStyle = isSub ? '#334155' : '#0f172a';
-      ctx.fillText(str, x, y);
-      break;
-    case 'gold': {
-      const g = ctx.createLinearGradient(0, y - size * 0.55, 0, y + size * 0.55);
-      g.addColorStop(0, fxTheme.value.gold[0]);
-      g.addColorStop(0.45, fxTheme.value.gold[1]);
-      g.addColorStop(1, fxTheme.value.gold[2]);
-      ctx.lineWidth = Math.max(1, size / 12);
-      ctx.strokeStyle = hexToRgba(fxTheme.value.goldStroke, 0.9);
-      ctx.lineJoin = 'round';
-      ctx.strokeText(str, x, y);
-      ctx.fillStyle = g;
-      ctx.fillText(str, x, y);
-      break;
-    }
-    case 'shadow3d': {
-      ctx.fillStyle = '#475569';
-      const depth = Math.max(2, Math.round(size * 0.07));
-      for (let i = depth; i >= 1; i--) ctx.fillText(str, x + i, y + i * 0.9);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(str, x, y);
-      break;
-    }
-    case 'neon': {
-      ctx.shadowColor = fxTheme.value.neon;
-      ctx.lineWidth = Math.max(1, size / 10);
-      ctx.strokeStyle = hexToRgba(fxTheme.value.neon, 0.85);
-      ctx.lineJoin = 'round';
-      for (const blur of [size * 0.5, size * 0.28, size * 0.12]) {
-        ctx.shadowBlur = blur;
-        ctx.fillStyle = '#f0fdff';
-        ctx.fillText(str, x, y);
-      }
-      ctx.shadowBlur = 0;
-      ctx.strokeText(str, x, y);
-      break;
-    }
-    case 'hollow':
-      ctx.lineWidth = Math.max(1.5, size / 7);
-      ctx.strokeStyle = 'rgba(255,255,255,0.96)';
-      ctx.lineJoin = 'round';
-      ctx.strokeText(str, x, y);
-      break;
-    case 'stroke':
-      ctx.lineWidth = size / 6;
-      ctx.strokeStyle = 'rgba(255,255,255,0.95)';
-      ctx.lineJoin = 'round';
-      ctx.strokeText(str, x, y);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(str, x, y);
-      break;
-    default:
-      ctx.fillStyle = isSub ? '#e2e8f0' : '#ffffff';
-      ctx.fillText(str, x, y);
-  }
-  ctx.restore();
-};
-
-// 按实际渲染宽度自动换行（中文逐字符装箱）
-const wrapByMeasure = (ctx, text, maxWidth) => {
-  const chars = Array.from(text);
-  const lines = [];
-  let cur = '';
-  for (const ch of chars) {
-    const test = cur + ch;
-    if (cur && ctx.measureText(test).width > maxWidth) {
-      lines.push(cur);
-      cur = ch;
-    } else cur = test;
-  }
-  if (cur) lines.push(cur);
-  return lines.length ? lines : [''];
-};
-
 const drawYazi = (ctx, W, H) => {
-  const img = imgCache.get(baseImage.value);
+  const img = getCachedImage(baseImage.value);
   ctx.fillStyle = '#0f172a';
   ctx.fillRect(0, 0, W, H);
   if (img) drawCoverFit(ctx, img, W / 2, H / 2, W, H);
@@ -1137,10 +1151,10 @@ const drawYazi = (ctx, W, H) => {
   }
   // 副标题在上、主标题在下
   subLines.forEach((ln, i) => {
-    paintFx(ctx, ln, W / 2, top + lhS * (i + 0.5), subSize, style, true, fam);
+    paintFx(ctx, ln, W / 2, top + lhS * (i + 0.5), subSize, style, true, fam, fxTheme.value);
   });
   mainLines.forEach((ln, i) => {
-    paintFx(ctx, ln, W / 2, mainTop + lhM * (i + 0.5), size, style, false, fam);
+    paintFx(ctx, ln, W / 2, mainTop + lhM * (i + 0.5), size, style, false, fam, fxTheme.value);
   });
 };
 
@@ -1175,7 +1189,7 @@ const drawDazibao = (ctx, W, H) => {
     ctx.fillText(sub, W / 2, startY + lines.length * size * 1.18 + W * 0.05);
   }
   if (dzShowProduct.value) {
-    const img = imgCache.get(images.value[0]?.url ?? '');
+    const img = getCachedImage(images.value[0]?.url ?? '');
     const w = W * 0.56;
     const hh = H * 0.22;
     const y = H * 0.8;
@@ -1192,7 +1206,7 @@ const drawDazibao = (ctx, W, H) => {
 
 const drawPintu = (ctx, W, H) => {
   const urls = pickSet.value.map((i) => images.value[i]?.url).filter(Boolean);
-  const imgs = urls.map((u) => imgCache.get(u)).filter(Boolean);
+  const imgs = urls.map((u) => getCachedImage(u)).filter(Boolean);
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, W, H);
   const gap = W * 0.015;
@@ -1235,6 +1249,13 @@ const drawPintu = (ctx, W, H) => {
 const drawPreview = async () => {
   if (activeTab.value === 'scene' && scResult.value) return;
   const need = [];
+  if (activeTab.value === 'tpl' && tpl.value) {
+    const bg = tplBg.value || tpl.value.backgroundUrl;
+    if (bg) need.push(bg);
+    for (const l of tpl.value.layers ?? []) {
+      if (l.kind === 'image') need.push(tplImages.value[l.id] || l.url);
+    }
+  }
   if (activeTab.value === 'yazi') need.push(baseImage.value);
   if (activeTab.value === 'dazibao' && dzShowProduct.value) need.push(images.value[0]?.url);
   if (activeTab.value === 'pintu') need.push(...pickSet.value.map((i) => images.value[i]?.url));
@@ -1244,7 +1265,8 @@ const drawPreview = async () => {
   const canvas = previewCanvas.value;
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
-  if (activeTab.value === 'yazi') drawYazi(ctx, canvas.width, canvas.height);
+  if (activeTab.value === 'tpl') await drawTpl(ctx, canvas.width, canvas.height);
+  else if (activeTab.value === 'yazi') drawYazi(ctx, canvas.width, canvas.height);
   else if (activeTab.value === 'dazibao') drawDazibao(ctx, canvas.width, canvas.height);
   else if (activeTab.value === 'pintu') drawPintu(ctx, canvas.width, canvas.height);
   else if (activeTab.value === 'poster') drawPoster(ctx, canvas.width, canvas.height);
@@ -1252,7 +1274,7 @@ const drawPreview = async () => {
 
 // AI 海报排版：pure=整图 AI 出（含文字），overlay=顶部标题区 + 左侧功能标签本地合成
 const drawPoster = (ctx, W, H) => {
-  const img = poBg.value ? imgCache.get(poBg.value) : null;
+  const img = poBg.value ? getCachedImage(poBg.value) : null;
   ctx.fillStyle = '#0b1220';
   ctx.fillRect(0, 0, W, H);
   if (img) {
@@ -1286,13 +1308,13 @@ const drawPoster = (ctx, W, H) => {
     }
     const lh = size * 1.28;
     const startY = H * 0.06 + size * 0.6;
-    lines.forEach((ln, i) => paintFx(ctx, ln, W / 2, startY + i * lh, size, poFx.value, false, fam));
+    lines.forEach((ln, i) => paintFx(ctx, ln, W / 2, startY + i * lh, size, poFx.value, false, fam, fxTheme.value));
     // 副标题（默认产品名）
     const sub = (poSub.value || props.productName || '').trim().slice(0, 30);
     if (sub) {
       const subSize = W * 0.048;
       ctx.font = `900 ${subSize}px "PingFang SC", "Microsoft YaHei", sans-serif`;
-      paintFx(ctx, sub, W / 2, startY + lines.length * lh + subSize * 0.2, subSize, 'band', false);
+      paintFx(ctx, sub, W / 2, startY + lines.length * lh + subSize * 0.2, subSize, 'band', false, fam, fxTheme.value);
     }
   }
   // 左侧功能标签（发光描边圆角药丸）
@@ -1331,7 +1353,8 @@ const drawPoster = (ctx, W, H) => {
 // 解包值会把旧数组引用固化进 watch，替换后永不触发重绘（表现为形状删不掉）
 watch(
   [activeTab, yzTitle, yzSub, yzPos, yzStyle, dzTitle, dzSub, dzTheme, dzShowProduct, pickSet, ptLayout, ptTitle,
-    poTitle, poSub, poFx, poPreset, poBg, poTags, shapes, poMode, poRefIdx, serverScenes, fxTheme],
+    poTitle, poSub, poFx, poPreset, poBg, poTags, shapes, poMode, poRefIdx, serverScenes, fxTheme,
+    tpl, tplValues, tplImages, tplBg],
   () => drawPreview(),
   { deep: true },
 );
@@ -1394,7 +1417,6 @@ watch(
   () => props.open,
   (v) => {
     if (v) {
-      activeTab.value = 'poster';
       bgOverride.value = '';
       scResult.value = '';
       scBusy.value = false;
@@ -1420,6 +1442,19 @@ watch(
       poDone.value = 0;
       poTotal.value = 0;
       advOpen.value = false;
+      // 模板页签：加载工作区模板，有模板则默认从模板开始（最快出图路径）
+      tplId.value = null;
+      tplValues.value = {};
+      tplImages.value = {};
+      tplBg.value = '';
+      tplAiBusy.value = false;
+      activeTab.value = 'poster';
+      loadPosterTemplates().then(() => {
+        if (tplList.value.length) {
+          selectTpl(tplList.value[0]);
+          activeTab.value = 'tpl';
+        }
+      });
       loadEditorMeta();
       loadPosterLimit();
       loadPosterScenes();
@@ -2077,6 +2112,98 @@ watch(
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+/* ── 模板页签 ── */
+.tpl-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.tpl-card {
+  position: relative;
+  border: 2px solid #e2e8f0;
+  border-radius: 10px;
+  overflow: hidden;
+  cursor: pointer;
+  aspect-ratio: 3 / 4;
+  background: #f1f5f9;
+  transition: border-color 0.15s;
+}
+
+.tpl-card:hover {
+  border-color: #94a3b8;
+}
+
+.tpl-card.on {
+  border-color: #3456e6;
+  box-shadow: 0 0 0 2px rgba(52, 86, 230, 0.18);
+}
+
+.tpl-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.tpl-empty-preview {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  text-align: center;
+  color: #64748b;
+  font-size: 12.5px;
+}
+
+.tpl-name {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(15, 23, 42, 0.62);
+  color: #fff;
+  font-size: 11.5px;
+  padding: 3px 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tpl-cat {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  background: rgba(52, 86, 230, 0.85);
+  color: #fff;
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.tpl-none {
+  color: #94a3b8;
+  font-size: 12.5px;
+  padding: 18px 0;
+  text-align: center;
+  border: 1px dashed #e2e8f0;
+  border-radius: 10px;
+}
+
+.tpl-bg-hint {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: #16a34a;
+}
+
+.tpl-bg-hint a {
+  color: #3456e6;
+  margin-left: 6px;
+  cursor: pointer;
 }
 
 .ck-frame {

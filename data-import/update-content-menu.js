@@ -33,6 +33,7 @@ const FACTORY_CATEGORY = {
       features: [
         { name: '资料库', path: '/content-pro/config/products' },
         { name: '素材库', path: '/content-pro/config/material' },
+        { name: '海报模板', path: '/content-pro/config/poster-templates' },
         { name: '创作策略Pro', path: '/content-pro/config/strategies' },
         { name: '人设管理', path: '/content-pro/config/personas' },
         { name: '钩子管理', path: '/content-pro/config/hooks' },
