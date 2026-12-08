@@ -72,14 +72,18 @@ const asArr = (v: unknown): string[] => {
 const GARBLED_RE =
   /[\uE000-\uF8FF\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]|[\u{20000}-\u{2FFFF}]|锟斤拷|烫烫烫|([\u4e00-\u9fff])\1{5,}/u;
 
+// 身份自述开场检测：拦截正文前 100 字内的「作为××门店小姐姐/销售/写手」「我是××门店的销售/顾问」等套话
+const IDENTITY_INTRO_RE =
+  /(?:^|[\n。！？!?\s👋🙋‍♀️🙋‍♂️✨🎉])(?:(?:作为|身为)[^，,。！？\n]{0,16}(?:门店|店里|店长|销售|顾问|小姐姐|小哥哥|员工|工作人员|写手|博主|笔者|编导|小编|客服)|我是[^，,。！？\n]{0,14}(?:门店|店长|销售|顾问|小姐姐|小哥哥|员工|写手|博主|编导|小编))/;
+
 @Injectable()
 export class AiService {
   private readonly logger = new Logger(AiService.name);
 
   constructor(private prisma: PrismaService) {}
 
-  private enabled() {
-    return Boolean(process.env.LLM_API_KEY);
+  private enabled(brandId?: number, allowContentOverride = true) {
+    return Boolean(this.resolveLlm(brandId, allowContentOverride).apiKey);
   }
 
   /** OpenAI 兼容网关：智谱/DeepSeek/通义/Kimi 等仅靠环境变量切换 */
@@ -91,8 +95,54 @@ export class AiService {
     return process.env.LLM_MODEL ?? 'glm-4-flash';
   }
 
+  /** 按工作区解析内容生成模型配置：配置 CONTENT_LLM_* 后，仅命中 CONTENT_LLM_BRAND_IDS 的工作区走独立通道（如豆包），其余与视觉/ASR 保持默认 GLM */
+  private contentOverrideBrandIds(): number[] | 'all' {
+    const raw = (process.env.CONTENT_LLM_BRAND_IDS ?? '').trim();
+    if (!raw || raw === '*') return 'all';
+    return raw
+      .split(/[\s,，]+/)
+      .map((x) => Number(x))
+      .filter((n) => Number.isInteger(n) && n > 0);
+  }
+
+  private resolveLlm(brandId?: number, allowContentOverride = false) {
+    const cKey = (process.env.CONTENT_LLM_API_KEY ?? '').trim();
+    const cModel = (process.env.CONTENT_LLM_MODEL ?? '').trim();
+    if (allowContentOverride && cKey && cModel) {
+      const scope = this.contentOverrideBrandIds();
+      const matched = scope === 'all' || (typeof brandId === 'number' && scope.includes(brandId));
+      if (matched) {
+        return {
+          baseUrl: (process.env.CONTENT_LLM_BASE_URL ?? 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/+$/, ''),
+          apiKey: cKey,
+          model: cModel,
+          disableThinking: /^(1|true|yes)$/i.test((process.env.CONTENT_LLM_DISABLE_THINKING ?? '').trim()),
+        };
+      }
+    }
+    return {
+      baseUrl: this.llmBase(),
+      apiKey: (process.env.LLM_API_KEY ?? '').trim(),
+      model: this.llmModel(),
+      disableThinking: false,
+    };
+  }
+
   async health() {
-    return { llm: this.enabled(), model: this.llmModel(), base_url: this.llmBase() };
+    const cKey = (process.env.CONTENT_LLM_API_KEY ?? '').trim();
+    const cModel = (process.env.CONTENT_LLM_MODEL ?? '').trim();
+    return {
+      llm: this.enabled(),
+      model: this.llmModel(),
+      base_url: this.llmBase(),
+      content_override: {
+        enabled: Boolean(cKey && cModel),
+        model: cModel || null,
+        base_url: cKey && cModel ? (process.env.CONTENT_LLM_BASE_URL ?? 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/+$/, '') : null,
+        brand_ids: this.contentOverrideBrandIds(),
+        disable_thinking: /^(1|true|yes)$/i.test((process.env.CONTENT_LLM_DISABLE_THINKING ?? '').trim()),
+      },
+    };
   }
 
   /** 通用 chatJson：LLM 输出严格 JSON 并解析（预审/评分等共用） */
@@ -114,25 +164,36 @@ export class AiService {
     return null;
   }
 
-  async chatJson<T>(system: string, user: string, temperature = 0.3, maxTokens?: number): Promise<T> {
+  async chatJson<T>(
+    system: string,
+    user: string,
+    temperature = 0.3,
+    maxTokens?: number,
+    opts?: { brandId?: number; useContentOverride?: boolean },
+  ): Promise<T> {
+    const cfg = this.resolveLlm(opts?.brandId, Boolean(opts?.useContentOverride));
     const call = async (strict: boolean): Promise<string> => {
-      const res = await fetch(`${this.llmBase()}/chat/completions`, {
+      const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.LLM_API_KEY}`,
+          Authorization: `Bearer ${cfg.apiKey}`,
         },
         body: JSON.stringify({
-          model: this.llmModel(),
+          model: cfg.model,
           messages: [
             { role: 'system', content: strict ? system + ' 再次强调：只输出一个合法 JSON 对象，所有字符串值使用双引号，不得使用反引号/模板字符串/Markdown 代码块。' : system },
             { role: 'user', content: user },
           ],
           temperature,
           ...(maxTokens ? { max_tokens: maxTokens } : {}),
+          ...(cfg.disableThinking ? { thinking: { type: 'disabled' } } : {}),
         }),
       });
-      if (!res.ok) throw new Error(`LLM http ${res.status}`);
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '');
+        throw new Error(`LLM(${cfg.model}) http ${res.status} ${detail.slice(0, 200)}`);
+      }
       const j = (await res.json()) as { choices?: { message?: { content?: string } }[] };
       return j.choices?.[0]?.message?.content ?? '';
     };
@@ -143,9 +204,7 @@ export class AiService {
       parsed = this.tryParseLoose(text);
     }
     if (!parsed) throw new Error('LLM 输出解析失败');
-    const m = text.match(/\{[\s\S]*\}/);
-    if (!m) throw new Error('LLM 输出解析失败');
-    return JSON.parse(m[0]) as T;
+    return parsed as T;
   }
 
   /** 品牌模板注入材料：话术规范(全局) + 车型模板(按产品优先回退全局) + 合规模板 */
@@ -208,7 +267,10 @@ export class AiService {
     ]
       .filter(Boolean)
       .join('\n' + '\n');
-    const draft = await this.chatJson<Record<string, unknown>>(system, user, 0.5);
+    const draft = await this.chatJson<Record<string, unknown>>(system, user, 0.5, undefined, {
+      brandId: input.brandId,
+      useContentOverride: true,
+    });
     const dirs = Array.isArray(draft.content_directions)
       ? (draft.content_directions as Record<string, unknown>[])
           .map((d) => ({ name: String(d?.name ?? '').trim(), description: String(d?.description ?? '').trim() }))
@@ -354,11 +416,12 @@ export class AiService {
       ? [(poolPersona.content ?? '').trim() || poolPersona.name]
       : persona;
 
-    if (this.enabled()) {
+    if (this.enabled(input.brandId)) {
       // 最多两次：乱码护栏命中 / 429 限流 / 偶发解析失败时先重试 LLM，仍失败才回退模板
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {
           return await this.callLlm({
+            brandId: input.brandId,
             productName,
             knowledge,
             strategyName: strategy?.name,
@@ -405,8 +468,9 @@ export class AiService {
     return fallback;
   }
 
-  // ── GLM 调用 ────────────────────────────────────────────────────────
+  // ── LLM 调用（按工作区路由豆包/默认智谱）─────────────────────────────
   private async callLlm(ctx: {
+    brandId: number;
     productName: string;
     knowledge: string;
     strategyName?: string;
@@ -446,9 +510,9 @@ export class AiService {
       sys.push(`要求：标题 ≤20 字；正文 ${wc} 字，分段自然，可用 emoji 列卖点，结尾引导私信/到店；`);
       sys.push('标签 4-6 个，# 后接关键词。');
     }
-    // 身份防泄漏：上面的角色定义是给模型看的指令，禁止复述进产出内容
+    // 身份防泄漏：角色设定仅用于定调，严禁把身份自述写进正文（含门店销售/小姐姐/写手/博主）
     sys.push(
-      '身份规则：你就是人设本人在随手分享，不是受雇的「写手/笔者/博主/编导」。正文与口播中严禁出现任何身份自述式句子（如「作为××门店的小红书写手」「我是专门写文案/笔记的」等开场自我介绍），也不要在结尾提及写作这件事——直接讲内容本身。',
+      '身份规则（最高优先级）：严禁在正文或口播中出现任何身份自述式开场或自我介绍，包括但不限于「作为××门店的小姐姐/销售/顾问/员工」「作为××销售兼车主」「我是××门店的…」「作为小红书写手/博主/编导」等。不要在开头自报家门，也不要在结尾提及写作这件事——直接从用车痛点、选车纠结或真实场景切入。',
     );
     if (kindInfo) sys.push(`本篇是「${kindInfo.label}」：${kindInfo.guidance}`);
     if (ctx.style) sys.push(STYLE_GUIDANCE[ctx.style]);
@@ -516,32 +580,51 @@ export class AiService {
         .map((n, i) => `范文${i + 1} 标题：${n.title || '（无标题）'}\n范文${i + 1} 正文：\n${n.content}`)
         .join('\n\n—————\n\n');
       user.push(
-        `【仿写范文——本篇的最终格式标准（优先级高于上文一切通用写作指引）】\n${blocks}\n\n仿写要求：\n1. 标题严格模仿范文标题的句式与节奏（如「标签 | 主题」式），不要用通用标题腔；\n2. 正文按范文的结构组织：它的分段方式、小标题/项目符号习惯（如 ▪️ 短条目）、开头引入方式、结尾互动方式都要复刻；\n3. 通用写法（emoji 罗列卖点、固定结尾话术等）仅在范文没有对应结构时才使用；\n4. 严禁照抄范文的句子、数字与具体事实——范文只给格式与语气，产品、卖点与知识点一律按上文本篇要求写。`,
+        `【仿写范文——本篇的最终格式标准（优先级高于上文一切通用写作指引）】\n${blocks}\n\n仿写要求：\n1. 标题严格模仿范文标题的句式与节奏（如「标签 | 主题」式），不要用通用标题腔；\n2. 正文按范文的结构组织：它的分段方式、小标题/项目符号习惯（如 ▪️ 短条目）、开头引入方式、结尾互动方式都要复刻；但若范文开头包含「作为××销售/门店/小姐姐/车主」等身份自述句，必须跳过不模仿，直接从痛点或提问切入；\n3. 通用写法（emoji 罗列卖点、固定结尾话术等）仅在范文没有对应结构时才使用；\n4. 严禁照抄范文的句子、数字与具体事实——范文只给格式与语气，产品、卖点与知识点一律按上文本篇要求写。`,
       );
     }
 
-    const res = await fetch(`${this.llmBase()}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${process.env.LLM_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: this.llmModel(),
-        messages: [
-          { role: 'system', content: sys.join('\n') },
-          { role: 'user', content: user.join('\n') },
-        ],
-        temperature: ctx.sampleNotes?.length ? 0.7 : 0.8,
-      }),
-    });
-    if (!res.ok) throw new Error(`LLM http ${res.status}`);
-    const j = (await res.json()) as {
-      choices?: { message?: { content?: string } }[];
+    const cfg = this.resolveLlm(ctx.brandId, true);
+    const requestOnce = async (extraCorrection?: string) => {
+      const messages = [
+        { role: 'system', content: sys.join('\n') },
+        { role: 'user', content: extraCorrection ? `${user.join('\n')}\n\n${extraCorrection}` : user.join('\n') },
+      ];
+      const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.apiKey}`,
+        },
+        body: JSON.stringify({
+          model: cfg.model,
+          messages,
+          temperature: ctx.sampleNotes?.length ? 0.7 : 0.8,
+          ...(cfg.disableThinking ? { thinking: { type: 'disabled' } } : {}),
+        }),
+      });
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '');
+        throw new Error(`LLM(${cfg.model}) http ${res.status} ${detail.slice(0, 200)}`);
+      }
+      const j = (await res.json()) as {
+        choices?: { message?: { content?: string } }[];
+      };
+      return this.parseLlmJson(j.choices?.[0]?.message?.content ?? '');
     };
-    const text = j.choices?.[0]?.message?.content ?? '';
-    const parsed = this.parseLlmJson(text);
+
+    let parsed = await requestOnce();
     if (!parsed) throw new Error('LLM 输出解析失败');
+    // 命中开场身份自述（如「作为特斯拉门店的小姐姐」）时立即定向重写一次；若仍命中则保留原稿避免无卖点策略炸回退
+    if (IDENTITY_INTRO_RE.test(parsed.content.slice(0, 100))) {
+      this.logger.warn(`检测到开场身份自述(${cfg.model})，触发定向重写`);
+      const retried = await requestOnce(
+        '【硬性纠正】不要在开头写任何「作为××门店/销售/小姐姐/顾问/员工」「我是××」等身份自我介绍，直接从用户纠结或真实场景开篇。',
+      ).catch(() => null);
+      if (retried && !IDENTITY_INTRO_RE.test(retried.content.slice(0, 100))) {
+        parsed = retried;
+      }
+    }
     let script: VideoScript | null = null;
     if (ctx.form === 'video_script') {
       const raw = (parsed as { script?: unknown }).script as VideoScript | undefined;
@@ -700,7 +783,7 @@ export class AiService {
     const flagged = ruleHits.filter((h) => h.action !== 'block');
 
     let result: PreReviewResult;
-    if (!this.enabled()) {
+    if (!this.enabled(input.brandId, false)) {
       // 无 LLM key：仅按规则扫描给结果（不阻塞生成主流程）
       result = {
         score: blocked ? 40 : flagged.length ? 70 : 80,
