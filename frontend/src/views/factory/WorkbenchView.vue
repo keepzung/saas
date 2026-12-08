@@ -32,7 +32,7 @@
         <div class="entry-card" @click="go('/content-pro/content-factory/xhs-image-text-batch')">
           <div class="entry-icon" style="background:#f4f0ff;color:#7c5cf0"><AppstoreOutlined /></div>
           <div class="entry-body">
-            <div class="entry-title">小红书图文(批量)</div>
+            <div class="entry-title">图文·批量</div>
             <div class="entry-desc">按策略批量生成多篇笔记，后台队列执行</div>
           </div>
           <RightOutlined class="entry-arrow" />

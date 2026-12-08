@@ -26,6 +26,8 @@
         <div class="ed-left">
           <div class="ed-section-label">压字设置</div>
           <div class="ed-tip">当前选中的图片全幅铺满封面，标题文字直接压在图上。右侧实时预览，调整满意后点「选用为封面」。</div>
+
+          <!-- ① 文案 -->
           <div class="ed-field">
             <div class="ed-label">主标题</div>
             <a-input v-model:value="yzTitle" :maxlength="60" placeholder="默认使用文章标题，过长自动换行" />
@@ -34,6 +36,9 @@
             <div class="ed-label">副标题（选填）</div>
             <a-input v-model:value="yzSub" :maxlength="60" placeholder="如：实测真香 / 限时优惠（过长自动换行）" />
           </div>
+
+          <!-- ② 样式 -->
+          <div class="grp-title">样式</div>
           <div class="ed-field">
             <div class="ed-label">文字位置</div>
             <a-radio-group v-model:value="yzPos" button-style="solid" size="small">
@@ -43,63 +48,89 @@
             </a-radio-group>
           </div>
           <div class="ed-field">
-            <div class="ed-label">压字样式</div>
-            <a-radio-group v-model:value="yzStyle" button-style="solid" size="small">
-              <a-radio-button v-for="s in YZ_STYLES" :key="s.value" :value="s.value">{{ s.label }}</a-radio-button>
-            </a-radio-group>
+            <div class="ed-label">压字样式（点选即预览）</div>
+            <div class="yz-style-grid">
+              <div
+                v-for="s in YZ_STYLES"
+                :key="s.value"
+                class="yz-style-cell"
+                :class="{ on: yzStyle === s.value }"
+                :style="demoStyleVars"
+                @click="yzStyle = s.value"
+              >
+                <span class="yz-style-demo" :class="'demo-' + s.value">字</span>
+                <span class="yz-style-name">{{ s.label }}</span>
+              </div>
+            </div>
           </div>
-          <div class="ed-field" v-if="fxCanManage">
-            <div class="ed-label">特效配色（全工作区共享，改色实时预览）</div>
-            <div class="fx-color-row">
+          <!-- 特效配色：只对可配色样式出现，且只显示当前样式对应的色板（避免用户猜色块归属） -->
+          <div v-if="fxCanManage && FX_COLOR_STYLES.includes(yzStyle)" class="ed-field fx-panel">
+            <div class="fx-head">
+              <span class="ed-label" style="margin-bottom: 0">「{{ yzStyleLabel }}」配色（全工作区共享，实时预览）</span>
+              <span class="fx-actions">
+                <a-tooltip title="保存配色，全工作区生效"><SaveOutlined @click="saveFxTheme()" /></a-tooltip>
+                <a-tooltip title="恢复默认配色"><UndoOutlined @click="resetFxTheme" /></a-tooltip>
+              </span>
+            </div>
+            <div v-if="yzStyle === 'highlight'" class="fx-color-row">
               <span class="fx-label">荧光高亮色块</span>
               <input type="color" v-model="fxTheme.highlight" class="fx-color" />
             </div>
-            <div class="fx-color-row">
+            <div v-else-if="yzStyle === 'neon'" class="fx-color-row">
               <span class="fx-label">霓虹光色</span>
               <input type="color" v-model="fxTheme.neon" class="fx-color" />
             </div>
-            <div class="fx-color-row">
-              <span class="fx-label">金色渐变（顶/中/底）</span>
-              <input type="color" v-model="fxTheme.gold[0]" class="fx-color" />
-              <input type="color" v-model="fxTheme.gold[1]" class="fx-color" />
-              <input type="color" v-model="fxTheme.gold[2]" class="fx-color" />
-              <span class="fx-label">描边</span>
-              <input type="color" v-model="fxTheme.goldStroke" class="fx-color" />
-            </div>
-            <a-space style="margin-top: 8px">
-              <a-button size="small" type="primary" @click="saveFxTheme()">保存配色</a-button>
-              <a-button size="small" @click="resetFxTheme">恢复默认</a-button>
-            </a-space>
+            <template v-else>
+              <div class="fx-color-row">
+                <span class="fx-label">金色渐变（顶/中/底）</span>
+                <input type="color" v-model="fxTheme.gold[0]" class="fx-color" />
+                <input type="color" v-model="fxTheme.gold[1]" class="fx-color" />
+                <input type="color" v-model="fxTheme.gold[2]" class="fx-color" />
+              </div>
+              <div class="fx-color-row">
+                <span class="fx-label">描边</span>
+                <input type="color" v-model="fxTheme.goldStroke" class="fx-color" />
+              </div>
+            </template>
           </div>
           <div class="ed-field">
             <div class="ed-label">字体</div>
             <a-select v-model:value="designerFont" :options="FONT_OPTIONS" />
           </div>
-          <div class="ed-field">
-            <div class="ed-label">装饰形状/线条（画布上按住拖动可移位置）</div>
-            <div class="shape-add-row">
-              <a-button v-for="t in SHAPE_TYPES" :key="t.value" size="small" @click="addShape(t.value)">＋{{ t.label }}</a-button>
-              <a-button v-if="shapes.length" size="small" type="text" danger @click="shapes = []">清空</a-button>
+
+          <!-- ③ 装饰（低频，默认收起） -->
+          <div class="adv-group">
+            <div class="adv-head" @click="advOpen = !advOpen">
+              <span>装饰形状 / 线条</span>
+              <DownOutlined class="adv-arrow" :class="{ flip: advOpen }" />
             </div>
-            <div v-for="s in shapes" :key="s.id" class="shape-row">
-              <span class="shape-name">{{ (SHAPE_TYPES.find((t) => t.value === s.type) || {}).label }}</span>
-              <span
-                v-for="c in SHAPE_COLORS"
-                :key="c"
-                class="color-dot"
-                :class="{ on: s.color === c }"
-                :style="{ background: c }"
-                @click="s.color = c"
-              />
-              <a-select
-                :value="s.scale"
-                size="small"
-                style="width: 64px"
-                :options="[{ label: '小', value: 0.6 }, { label: '中', value: 1 }, { label: '大', value: 1.5 }]"
-                @change="(v) => (s.scale = v)"
-              />
-              <a-button size="small" type="text" danger @click="removeShape(s.id)">删除</a-button>
-            </div>
+            <template v-if="advOpen">
+              <div class="ed-tip" style="margin: 8px 0 10px">画布上按住形状拖动可移位置；形状仅作点缀，建议少用。</div>
+              <div class="shape-add-row">
+                <a-button v-for="t in SHAPE_TYPES" :key="t.value" size="small" @click="addShape(t.value)">＋{{ t.label }}</a-button>
+                <a-button v-if="shapes.length" size="small" type="text" danger @click="shapes = []">清空</a-button>
+              </div>
+              <div v-for="s in shapes" :key="s.id" class="shape-row">
+                <span class="shape-name">{{ (SHAPE_TYPES.find((t) => t.value === s.type) || {}).label }}</span>
+                <span
+                  v-for="c in SHAPE_COLORS"
+                  :key="c"
+                  class="color-dot"
+                  :class="{ on: s.color === c }"
+                  :style="{ background: c }"
+                  @click="s.color = c"
+                />
+                <a-select
+                  :value="s.scale"
+                  size="small"
+                  style="width: 64px"
+                  :options="[{ label: '小', value: 0.6 }, { label: '中', value: 1 }, { label: '大', value: 1.5 }]"
+                  @change="(v) => (s.scale = v)"
+                />
+                <a-button size="small" type="text" danger @click="removeShape(s.id)">删除</a-button>
+              </div>
+              <div v-if="!shapes.length" class="adv-empty">暂未添加装饰</div>
+            </template>
           </div>
         </div>
         <div class="ed-right">
@@ -353,7 +384,7 @@
 
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue';
-import { PictureOutlined } from '@ant-design/icons-vue';
+import { DownOutlined, PictureOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import { useAuthStore } from '../../stores/auth';
 import {
@@ -384,19 +415,19 @@ const brandId = computed(() => auth.currentBrandId ?? 1);
 const previewCanvas = ref(null);
 const uploading = ref(false);
 
-// ── 页签
+// ── 页签：AI 一键出图为主路径（默认进 AI 海报），压字/大字报/拼图为生成后的微调工具
 const tabs = [
+  { key: 'poster', name: 'AI 海报' },
+  { key: 'scene', name: 'AI 场景' },
   { key: 'yazi', name: '压字' },
   { key: 'dazibao', name: '大字报' },
   { key: 'pintu', name: '拼图' },
-  { key: 'poster', name: 'AI 海报' },
-  { key: 'scene', name: 'AI 场景' },
 ];
 const ckEnabled = ref(false);
 const chuangkitUrl = ref('');
 const ckUrl = ref('');
 const ckImporting = ref(false);
-const activeTab = ref('yazi');
+const activeTab = ref('poster');
 const tabsVisible = computed(() =>
   ckEnabled.value ? [...tabs, { key: 'chuangkit', name: '创客贴模板' }] : tabs,
 );
@@ -616,6 +647,18 @@ const resetFxTheme = () => {
   fxTheme.value = { highlight: FX_DEFAULTS.highlight, neon: FX_DEFAULTS.neon, gold: [...FX_DEFAULTS.gold], goldStroke: FX_DEFAULTS.goldStroke };
   saveFxTheme(JSON.parse(JSON.stringify(fxTheme.value)));
 };
+// 可配色样式（决定特效配色区出现与否）；迷你按钮的 CSS 变量随色板实时同步
+const FX_COLOR_STYLES = ['highlight', 'gold', 'neon'];
+const advOpen = ref(false);
+const yzStyleLabel = computed(() => (YZ_STYLES.find((s) => s.value === yzStyle.value) || {}).label ?? '');
+const demoStyleVars = computed(() => ({
+  '--fx-highlight': fxTheme.value.highlight,
+  '--fx-neon': fxTheme.value.neon,
+  '--gold-0': fxTheme.value.gold[0],
+  '--gold-1': fxTheme.value.gold[1],
+  '--gold-2': fxTheme.value.gold[2],
+  '--gold-stroke': fxTheme.value.goldStroke,
+}));
 
 const poPreset = ref(0);
 const poMode = ref('overlay'); // overlay=AI生图+本地压字 | pure=纯AI生图(文字画进图里)
@@ -865,11 +908,11 @@ const paintFx = (ctx, str, x, y, size, style, isSub, family) => {
       break;
     case 'gold': {
       const g = ctx.createLinearGradient(0, y - size * 0.55, 0, y + size * 0.55);
-      g.addColorStop(0, '#fff8d6');
-      g.addColorStop(0.45, '#fbbf24');
-      g.addColorStop(1, '#d97706');
+      g.addColorStop(0, fxTheme.value.gold[0]);
+      g.addColorStop(0.45, fxTheme.value.gold[1]);
+      g.addColorStop(1, fxTheme.value.gold[2]);
       ctx.lineWidth = Math.max(1, size / 12);
-      ctx.strokeStyle = 'rgba(120,53,15,0.9)';
+      ctx.strokeStyle = hexToRgba(fxTheme.value.goldStroke, 0.9);
       ctx.lineJoin = 'round';
       ctx.strokeText(str, x, y);
       ctx.fillStyle = g;
@@ -885,9 +928,9 @@ const paintFx = (ctx, str, x, y, size, style, isSub, family) => {
       break;
     }
     case 'neon': {
-      ctx.shadowColor = '#22d3ee';
+      ctx.shadowColor = fxTheme.value.neon;
       ctx.lineWidth = Math.max(1, size / 10);
-      ctx.strokeStyle = 'rgba(34,211,238,0.85)';
+      ctx.strokeStyle = hexToRgba(fxTheme.value.neon, 0.85);
       ctx.lineJoin = 'round';
       for (const blur of [size * 0.5, size * 0.28, size * 0.12]) {
         ctx.shadowBlur = blur;
@@ -1446,6 +1489,191 @@ watch(
   color: #475569;
   font-size: 13px;
   margin-bottom: 6px;
+}
+
+/* ── 左侧面板分组标题 ── */
+.grp-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #1e293b;
+  font-weight: 600;
+  font-size: 13.5px;
+  margin: 18px 0 10px;
+  padding-top: 12px;
+  border-top: 1px solid #eef2f7;
+}
+
+/* ── 压字样式 4×2 迷你预览网格 ── */
+.yz-style-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.yz-style-cell {
+  border: 1.5px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 4px 7px;
+  text-align: center;
+  cursor: pointer;
+  background: #f8fafc;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.yz-style-cell:hover {
+  border-color: #94a3b8;
+}
+
+.yz-style-cell.on {
+  border-color: #3456e6;
+  background: #eef2ff;
+}
+
+.yz-style-demo {
+  display: block;
+  font-size: 21px;
+  font-weight: 900;
+  line-height: 1.35;
+  font-family: 'Microsoft YaHei', sans-serif;
+}
+
+.yz-style-name {
+  display: block;
+  font-size: 11.5px;
+  color: #64748b;
+  margin-top: 3px;
+  white-space: nowrap;
+}
+
+/* 迷你预览的 8 种样式示意（CSS 变量由 demoStyleVars 注入，跟配色板实时同步） */
+.demo-stroke {
+  color: #fff;
+  text-shadow: 0 0 2px #000, 0 0 2px #000, 1px 1px 0 rgba(0, 0, 0, 0.85);
+}
+
+.demo-band {
+  color: #fff;
+  background: rgba(15, 23, 42, 0.78);
+  padding: 1px 5px;
+  border-radius: 3px;
+  margin: 0 4px;
+}
+
+.demo-shade {
+  color: #fff;
+  background: linear-gradient(to top, rgba(15, 23, 42, 0.85), rgba(15, 23, 42, 0.1));
+  padding: 1px 5px;
+  margin: 0 4px;
+  border-radius: 3px;
+}
+
+.demo-highlight {
+  color: #0f172a;
+  background: var(--fx-highlight);
+  padding: 1px 5px;
+  border-radius: 2px;
+  margin: 0 4px;
+}
+
+.demo-gold {
+  background: linear-gradient(to bottom, var(--gold-0), var(--gold-1) 55%, var(--gold-2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0.5px 0.5px 0 var(--gold-stroke)) drop-shadow(-0.5px -0.5px 0 var(--gold-stroke));
+}
+
+.demo-shadow3d {
+  color: #fff;
+  text-shadow: 2.5px 2.5px 0 #475569, 3.5px 3.5px 0 rgba(71, 85, 105, 0.55);
+}
+
+.demo-neon {
+  color: #f0fdff;
+  text-shadow: 0 0 3px var(--fx-neon), 0 0 7px var(--fx-neon), 0 0 13px var(--fx-neon);
+}
+
+.demo-hollow {
+  color: transparent;
+  -webkit-text-stroke: 1.4px #fff;
+  paint-order: stroke fill;
+}
+
+/* ── 特效配色面板（条件出现） ── */
+.fx-panel {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #f8fafc;
+}
+
+.fx-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.fx-head .ed-label {
+  margin-bottom: 0;
+}
+
+.fx-actions {
+  display: inline-flex;
+  gap: 10px;
+  color: #3456e6;
+  font-size: 15px;
+}
+
+.fx-actions .anticon {
+  cursor: pointer;
+}
+
+/* ── 装饰折叠组（默认收起） ── */
+.adv-group {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  margin-top: 18px;
+  background: #fff;
+}
+
+.adv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  cursor: pointer;
+  color: #475569;
+  font-weight: 600;
+  font-size: 13.5px;
+  user-select: none;
+}
+
+.adv-arrow {
+  font-size: 11px;
+  color: #94a3b8;
+  transition: transform 0.15s;
+}
+
+.adv-arrow.flip {
+  transform: rotate(180deg);
+}
+
+.adv-group .shape-add-row,
+.adv-group .shape-row {
+  padding: 0 12px;
+}
+
+.adv-group .shape-row:last-of-type {
+  margin-bottom: 10px;
+}
+
+.adv-empty {
+  color: #94a3b8;
+  font-size: 12.5px;
+  padding: 0 12px 12px;
 }
 
 .ed-right {

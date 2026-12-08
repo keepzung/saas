@@ -310,7 +310,7 @@ const routes = [
       {
         path: '/content-pro/content-factory/xhs-image-text-batch',
         component: () => import('../views/factory/XhsBatchView.vue'),
-        meta: { title: '小红书图文(批量)' },
+        meta: { title: '图文·批量' },
       },
       {
         path: '/content-pro/comment',
