@@ -2,9 +2,14 @@
   <Teleport to="body">
     <div v-if="open" class="ce-mask">
       <div class="ce-topbar">
-        <div class="ce-brand">
-          <PictureOutlined />
-          <span class="ce-name">封面设计</span>
+        <div class="ce-left">
+          <button class="ce-back" type="button" @click="$emit('close')">
+            <ArrowLeftOutlined /> 返回上一步
+          </button>
+          <div class="ce-brand">
+            <PictureOutlined />
+            <span class="ce-name">封面设计</span>
+          </div>
         </div>
         <div class="ce-tabs">
           <button
@@ -18,7 +23,7 @@
             {{ t.name }}
           </button>
         </div>
-        <button class="ce-close" type="button" @click="$emit('close')">关闭</button>
+        <button class="ce-close" type="button" title="返回上一步（Esc）" @click="$emit('close')"><CloseOutlined /></button>
       </div>
 
       <!-- ── 压字：当前图全幅做底，标题压在图上 ── -->
@@ -406,8 +411,8 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue';
-import { DownOutlined, LoadingOutlined, PictureOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons-vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { ArrowLeftOutlined, CloseOutlined, DownOutlined, LoadingOutlined, PictureOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
 import { useAuthStore } from '../../stores/auth';
 import {
@@ -431,6 +436,15 @@ const props = defineProps({
   productName: { type: String, default: '' },
 });
 const emit = defineEmits(['close', 'apply']);
+
+// Esc 返回上一步；生图/上传进行中不响应，防误触丢结果
+const onEsc = (e) => {
+  if (e.key !== 'Escape' || !props.open) return;
+  if (poBusy.value || scBusy.value || uploading.value) return;
+  emit('close');
+};
+onMounted(() => window.addEventListener('keydown', onEsc));
+onBeforeUnmount(() => window.removeEventListener('keydown', onEsc));
 
 const auth = useAuthStore();
 const brandId = computed(() => auth.currentBrandId ?? 1);
@@ -1476,12 +1490,39 @@ watch(
   background: #facc15;
 }
 
+.ce-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+/* 显眼的返回入口：全屏设计器像独立页面，用户的第一诉求是"怎么回去" */
+.ce-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 13px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.ce-back:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
 .ce-close {
   border: none;
   background: none;
   color: #94a3b8;
   cursor: pointer;
-  font-size: 13px;
+  font-size: 17px;
+  line-height: 1;
+  padding: 6px;
 }
 
 .ce-close:hover {
