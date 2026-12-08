@@ -1313,9 +1313,11 @@ const drawPoster = (ctx, W, H) => {
   }
 };
 
+// 监听源必须传 ref 本身而非 .value 解包值：删除/清空是整体替换数组（filter/[]），
+// 解包值会把旧数组引用固化进 watch，替换后永不触发重绘（表现为形状删不掉）
 watch(
-  [activeTab, yzTitle, yzSub, yzPos, yzStyle, dzTitle, dzSub, dzTheme, dzShowProduct, pickSet.value, ptLayout, ptTitle,
-    poTitle, poSub, poFx, poPreset, poBg, poTags.value, shapes.value, poMode, poRefIdx, serverScenes.value, fxTheme],
+  [activeTab, yzTitle, yzSub, yzPos, yzStyle, dzTitle, dzSub, dzTheme, dzShowProduct, pickSet, ptLayout, ptTitle,
+    poTitle, poSub, poFx, poPreset, poBg, poTags, shapes, poMode, poRefIdx, serverScenes, fxTheme],
   () => drawPreview(),
   { deep: true },
 );
@@ -1378,7 +1380,7 @@ watch(
   () => props.open,
   (v) => {
     if (v) {
-      activeTab.value = 'yazi';
+      activeTab.value = 'poster';
       bgOverride.value = '';
       scResult.value = '';
       scBusy.value = false;
@@ -1398,6 +1400,12 @@ watch(
       poRefIdx.value = 0;
       poPreset.value = 0;
       poFx.value = 'gold';
+      // 装饰与多方案候选属于上一次会话的临时状态，重开弹窗一并清空
+      shapes.value = [];
+      poCandidates.value = [];
+      poDone.value = 0;
+      poTotal.value = 0;
+      advOpen.value = false;
       loadEditorMeta();
       loadPosterLimit();
       loadPosterScenes();
