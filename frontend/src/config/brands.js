@@ -57,8 +57,17 @@ const DF_TASK_TABS = [
   { key: 'task', name: '内容创作任务', prefix: '/kox_task', path: '/kox_task/content-task/task-list' },
 ];
 
+// 1（MKT/marketineok）：灵感引擎 2026-12-10 升为与内容工厂平级的顶级 Tab
+//（此前藏在 KOX运营管理中心 Tab 的侧栏里）；有独立 Tab 的工作区，KOX Tab 侧栏不再重复显示灵感引擎
+const MKT_TASK_TABS = [
+  { key: 'factory', name: '智能内容工厂Pro', prefix: '/content-pro', path: '/content-pro/workbench' },
+  { key: 'hotspot', name: '灵感引擎', prefix: '/hotspot', path: '/hotspot/radar' },
+  { key: 'kox', name: 'KOX运营管理中心', prefix: '/kox_df', path: '/kox_df/operation-analysis/overview' },
+  { key: 'task', name: '内容创作任务', prefix: '/kox_task', path: '/kox_task/content-task/task-list' },
+];
+
 export const BRAND_WORKSPACE_TABS = {
-  1: DF_TASK_TABS,
+  1: MKT_TASK_TABS,
   4: DF_TASK_TABS,
   7: DF_TASK_TABS,
   8: DF_TASK_TABS,

@@ -325,6 +325,7 @@ const activeTabKey = computed(() => {
 // 内容工厂Pro / 内容创作任务 菜单在模块树中的位置约定
 // 注意：companymodulelist 返回的分组节点把 key 塞在 id 字段（无 key 字段），两者都兼容
 const isFactoryCat = (cat) => (cat.key ?? cat.id) === 'm_factory';
+const isHotspotCat = (cat) => (cat.key ?? cat.id) === 'm_hotspot';
 const isTaskGroup = (g) => g.name === '内容创作任务';
 
 const categories = computed(() => {
@@ -336,6 +337,8 @@ const categories = computed(() => {
   if (workspaceTabs.value) {
     if (activeTabKey.value === 'factory') {
       tree = tree.filter((cat) => isFactoryCat(cat));
+    } else if (activeTabKey.value === 'hotspot') {
+      tree = tree.filter((cat) => isHotspotCat(cat));
     } else if (activeTabKey.value === 'task') {
       tree = tree
         .map((cat) => ({
@@ -344,12 +347,19 @@ const categories = computed(() => {
         }))
         .filter((cat) => (cat.children ?? []).length > 0);
     } else {
+      // 工作区若有独立灵感引擎 Tab（MKT），灵感引擎不在此 Tab 侧栏重复显示
+      const hasHotspotTab = workspaceTabs.value.some((t) => t.key === 'hotspot');
       tree = tree
         .map((cat) => ({
           ...cat,
           children: (cat.children ?? []).filter((g) => !isTaskGroup(g)),
         }))
-        .filter((cat) => !isFactoryCat(cat) && (cat.children ?? []).length > 0);
+        .filter(
+          (cat) =>
+            !isFactoryCat(cat) &&
+            !(hasHotspotTab && isHotspotCat(cat)) &&
+            (cat.children ?? []).length > 0,
+        );
     }
   }
   if (!hidden || hidden.length === 0) {
