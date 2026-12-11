@@ -214,6 +214,13 @@ export class AiPushService {
     return { pulled: rows.length, upserted, total };
   }
 
+  /** 同步失败留痕（session-watch 据此告警；成功同步会清掉 lastError） */
+  async recordSyncError(brandId: number, message: string) {
+    await this.prisma.partnerPushConfig
+      .updateMany({ where: { brandId }, data: { lastError: message.slice(0, 500) } })
+      .catch(() => undefined);
+  }
+
   /** 热门内容/笔记列表打「AI笔记」标记用的 noteId 集合 */
   async aiNoteIdSet(brandId: number): Promise<Set<string>> {
     const rows = await this.prisma.partnerPushNote.findMany({

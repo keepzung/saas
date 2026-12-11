@@ -139,6 +139,37 @@ sources:
     l4:
       - { label: 消耗, model: KoxCampaignDailyStat, date_field: statDate, value_field: fee, where: { accountKind: partner_vseller } }
 
+  partner_push:                     # 素材推送拉取源(李璐 partner 登录态, AI笔记分析数据源, 12-11)
+    label: AI笔记推送源
+    brands_from:
+      table: PartnerPushConfig
+      where: { active: true }
+    l1:
+      type: http
+      request:
+        method: POST
+        url: "https://partner.xiaohongshu.com/api/edith/note/page"
+        headers:
+          Cookie: "{cookie}"
+          Content-Type: "application/json"
+          Origin: "https://partner.xiaohongshu.com"
+          Referer: "https://partner.xiaohongshu.com/partner/materia-manage"
+        body:
+          pushStatus: ["6"]
+          pageIndex: 1
+          pageSize: 1
+      judge:
+        dead:
+          - { status_in: [401, 403] }
+          - { path: code, regex: "^(902|903)$" }
+          - { path: msg, regex: "登[录出]" }
+        ok:
+          - { path: code, equals: 0 }
+    l3:
+      config_last_sync: [lastSyncAt]
+      staleness:
+        - { label: 推送素材快照, model: PartnerPushNote, field: updatedAt, max_age_days: 2 }
+
   juguang_note:                     # 聚光标准投笔记报表 (sync-juguang.cjs, 经 partner 跳转)
     label: 聚光标准投
     credential_note: "随 partner(brand6)"

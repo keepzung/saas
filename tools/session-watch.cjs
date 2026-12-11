@@ -63,6 +63,8 @@ async function pushWecom(md) {
     orderBy: { createdAt: 'asc' },
     select: { brandId: true, status: true, message: true, createdAt: true },
   });
+  // AI笔记推送源(李璐 partner 登录态): lastError 非空 = 最近一次同步失败且自动重登未果
+  const pushCfgs = await p.partnerPushConfig.findMany({ where: { active: true } });
   await p.$disconnect();
 
   // 分组: brandId:channel → 时序记录
@@ -117,6 +119,28 @@ async function pushWecom(md) {
       episode: episodeKey,
     });
     nextState[key] = { episode: episodeKey, alertedAt: new Date(now).toISOString() };
+  }
+
+  // ── AI笔记推送源保活检查: 同步失败(lastError 未被成功清掉)→告警; 曾告警后恢复→推恢复 ──
+  for (const cfg of pushCfgs) {
+    const key = `${cfg.brandId}:partner_push`;
+    if (SKIP_KEYS.has(key)) continue;
+    const prev = state[key];
+    if (cfg.lastError) {
+      const prevAlertedAt = prev && prev.alertedAt ? new Date(prev.alertedAt).getTime() : 0;
+      if (prev && prev.alertedAt && prev.episode === 'err' && now - prevAlertedAt < ALERT_REPEAT_HOURS * 3600_000) {
+        nextState[key] = prev;
+        continue;
+      }
+      alerts.push({
+        key,
+        md: `> ⚠️ **brand${cfg.brandId} AI笔记推送源同步失败**\n> ${String(cfg.lastError).slice(0, 90)}\n> 自动重登未果(或遇验证码), 需人工: assist-login-push-source.cjs`,
+        episode: 'err',
+      });
+      nextState[key] = { episode: 'err', alertedAt: new Date(now).toISOString() };
+    } else if (prev && prev.alertedAt) {
+      recoveries.push({ key, at: cfg.lastSyncAt || new Date() });
+    }
   }
 
   // 已不在窗口内的旧告警 key: 保留 state (等成功后走恢复分支); 窗口数据不足时不动

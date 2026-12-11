@@ -36,10 +36,13 @@ export class KoxController {
 
   @Post('kox/ai-push/sync')
   async aiPushSync(@Body() body: { brandId?: number }) {
+    const brandId = body?.brandId ?? 6;
     try {
-      return await this.aiPushService.sync(body?.brandId ?? 6);
+      return await this.aiPushService.sync(brandId);
     } catch (e) {
-      return { error: (e as Error).message };
+      const msg = (e as Error).message;
+      await this.aiPushService.recordSyncError(brandId, msg);
+      return { error: msg };
     }
   }
 
