@@ -51,11 +51,12 @@ echo "==> [4/7] 后端构建"
 npm run build
 
 echo "==> [5/7] 重启后端（PM2: ${PM2_APP}）"
-if pm2 describe "$PM2_APP" >/dev/null 2>&1; then
-  pm2 restart "$PM2_APP" --update-env
-else
-  pm2 start dist/main.js --name "$PM2_APP"
-fi
+# 先解除 PM2 管理（restart 对曾停止的进程不读 dump env，历史坑），再杀掉一切
+# 残留的 3000 端口占用者（僵尸/第二实例），最后全新拉起——杜绝 EADDRINUSE 崩溃循环。
+pm2 delete "$PM2_APP" 2>/dev/null || true
+fuser -k 3000/tcp 2>/dev/null || true
+sleep 1
+NODE_OPTIONS=--max-old-space-size=2048 pm2 start dist/main.js --name "$PM2_APP"
 pm2 save
 
 echo "==> [5.5/7] 确保会话保活守护（saas-keepalive，MCC/partner cookie 自动重登）"
@@ -75,7 +76,25 @@ rm -rf "${WEB_DIR:?}"/*
 cp -r dist/* "$WEB_DIR"/
 
 echo ""
-echo "发布完成。健康检查："
-echo "  curl -s http://127.0.0.1:3000/api/agency-api/brand/myList   # 应返回 401 包络"
-echo "  curl -s -o /dev/null -w '%{http_code}\\n' http://127.0.0.1/  # 应返回 200"
+echo "==> [8/8] 健康检查（失败即退出非零，部署不算成功）"
+ok=0
+code=""
+for i in $(seq 1 20); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 \
+    http://127.0.0.1:3000/api/agency-api/brand/myList 2>/dev/null || true)
+  # 未登录访问返回 401 包络即为存活；200 是兼容某些放行路由
+  if [ "$code" = "401" ] || [ "$code" = "200" ]; then ok=1; break; fi
+  sleep 2
+done
+if [ "$ok" != "1" ]; then
+  echo "⛔ 后端健康检查失败（最后状态码: ${code:-无响应}），排查：pm2 logs saas-api --lines 50" >&2
+  exit 1
+fi
+front=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+  -H 'Host: marketineok.com' http://127.0.0.1/ 2>/dev/null || true)
+if [ "$front" != "200" ]; then
+  echo "⛔ 前端健康检查失败（状态码: ${front:-无响应}）" >&2
+  exit 1
+fi
+echo "✅ 后端(${code} 包络) + 前端(200) 均正常"
 pm2 ls
