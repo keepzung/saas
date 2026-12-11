@@ -28,10 +28,10 @@ export class KoxController {
   @Get('kox/ai-push/overview')
   aiPushOverview(
     @Query()
-    query: { brandId?: string; start?: string; end?: string },
+    query: { brandId?: string; start?: string; end?: string; topic?: string },
   ) {
     const brandId = query.brandId ? Number(query.brandId) : 6;
-    return this.aiPushService.overview(brandId, query.start, query.end);
+    return this.aiPushService.overview(brandId, query.start, query.end, query.topic);
   }
 
   @Post('kox/ai-push/sync')

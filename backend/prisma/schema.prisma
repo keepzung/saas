@@ -890,6 +890,8 @@ model PartnerPushNote {
   creatorName       String?
   lastOperatorName  String?
   lastOperateAt     DateTime?
+  // 话题分类标签（底表导入：笔记→话题映射，页面筛选数据源；底表结构未定先字符串数组）
+  topicTags         String[] @default([])
   rawJson           Json?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt

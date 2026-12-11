@@ -206,8 +206,9 @@ export class AiPushService {
     return new Set(rows.map((r) => r.noteId!).filter(Boolean));
   }
 
-  /** AI 笔记分析页数据：汇总 + 账号清单 + 笔记明细（join KoxNote 发布表现） */
-  async overview(brandId = 6, start?: string, end?: string) {
+  /** AI 笔记分析页数据：汇总 + 账号清单 + 笔记明细（join KoxNote 发布表现）
+   *  topic：话题分类筛选（只作用于笔记列表，汇总卡/账号清单保持全量，与账号点选筛选同语义） */
+  async overview(brandId = 6, start?: string, end?: string, topic?: string) {
     const [pushRows, kosAccounts, config] = await Promise.all([
       this.prisma.partnerPushNote.findMany({ where: { brandId }, orderBy: { updatedAt: 'desc' } }),
       this.prisma.kosAccount.findMany({
@@ -309,6 +310,7 @@ export class AiPushService {
           coverUrl: k?.coverUrl ?? r.coverUrl ?? null,
           noteUrl: k?.noteUrl ?? null,
           kosUserName: r.kosUserName,
+          topicTags: r.topicTags,
           pushStatus: r.pushStatus,
           statusName: PUSH_STATUS_NAMES[r.pushStatus ?? 0] ?? `状态${r.pushStatus ?? '?'}`,
           publishTime: (k?.publishTime ?? r.publishTime)?.toISOString() ?? null,
@@ -326,17 +328,32 @@ export class AiPushService {
         };
       })
       .filter((n) => inRange(n.publishTime ? new Date(n.publishTime) : null))
+      .filter((n) => !topic || (n.topicTags ?? []).includes(topic))
       .sort((a, b) => (b.publishTime ?? '').localeCompare(a.publishTime ?? ''));
 
-    const unpublishedList = unpublished.map((r) => ({
-      materialId: r.materialId,
-      title: r.title,
-      kosUserName: r.kosUserName,
-      pushStatus: r.pushStatus,
-      statusName: PUSH_STATUS_NAMES[r.pushStatus ?? 0] ?? `状态${r.pushStatus ?? '?'}`,
-      updatedAt: r.updatedAt.toISOString(),
-    }));
+    const unpublishedList = unpublished
+      .map((r) => ({
+        materialId: r.materialId,
+        title: r.title,
+        kosUserName: r.kosUserName,
+        topicTags: r.topicTags,
+        pushStatus: r.pushStatus,
+        statusName: PUSH_STATUS_NAMES[r.pushStatus ?? 0] ?? `状态${r.pushStatus ?? '?'}`,
+        updatedAt: r.updatedAt.toISOString(),
+      }))
+      .filter((n) => !topic || (n.topicTags ?? []).includes(topic));
 
-    return { summary, accounts, notes, unpublishedList, configured: !!config?.cookie };
+    // 话题分类 facet（底表导入后自动出现；含各话题笔记数）
+    const topicCount = new Map<string, number>();
+    for (const r of pushRows) {
+      for (const t of r.topicTags ?? []) {
+        if (t) topicCount.set(t, (topicCount.get(t) ?? 0) + 1);
+      }
+    }
+    const topics = [...topicCount.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, count]) => ({ name, count }));
+
+    return { summary, accounts, notes, unpublishedList, topics, configured: !!config?.cookie };
   }
 }

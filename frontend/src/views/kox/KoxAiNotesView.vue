@@ -6,6 +6,14 @@
         <a-radio-button value="30">近30天</a-radio-button>
         <a-radio-button value="all">全部</a-radio-button>
       </a-radio-group>
+      <a-select
+        v-model:value="topicFilter"
+        size="small"
+        style="width: 150px"
+        allow-clear
+        placeholder="话题分类"
+        :options="topicOptions"
+      />
       <a-button size="small" :loading="syncing" @click="onSync">同步推送记录</a-button>
     </template>
 
@@ -111,6 +119,9 @@
             @{{ n.kosUserName || '未知账号' }}
             <span class="pub-time">{{ fmtDate(n.publishTime) }}</span>
           </div>
+          <div v-if="n.topicTags && n.topicTags.length" class="topic-row">
+            <span v-for="t in n.topicTags" :key="t" class="topic-tag" :title="t">{{ t }}</span>
+          </div>
           <div v-if="n.metrics" class="metrics">
             <span>♡ {{ fmt(n.metrics.likes) }}</span>
             <span>💬 {{ fmt(n.metrics.comments) }}</span>
@@ -157,8 +168,9 @@ const loading = ref(false);
 const syncing = ref(false);
 const syncError = ref('');
 const accountFilter = ref('');
+const topicFilter = ref(undefined);
 const noteTab = ref('published');
-const data = ref({ summary: emptySummary(), accounts: [], notes: [], unpublishedList: [], configured: false });
+const data = ref({ summary: emptySummary(), accounts: [], notes: [], unpublishedList: [], topics: [], configured: false });
 
 function emptySummary() {
   return {
@@ -176,17 +188,25 @@ const s = computed(() => ({ ...emptySummary(), ...data.value.summary }));
 const interactionTotal = computed(() =>
   s.value.totals.likes + s.value.totals.comments + s.value.totals.shares + s.value.totals.collects + s.value.totals.follow,
 );
-const filteredNotes = computed(() =>
-  !accountFilter.value ? data.value.notes : data.value.notes.filter((n) => n.kosUserName?.includes(accountFilter.value)),
-);
-const filteredUnpublished = computed(() =>
-  !accountFilter.value
-    ? data.value.unpublishedList
-    : data.value.unpublishedList.filter((n) => n.kosUserName?.includes(accountFilter.value)),
+const filteredNotes = computed(() => {
+  let l = data.value.notes;
+  if (accountFilter.value) l = l.filter((n) => n.kosUserName?.includes(accountFilter.value));
+  if (topicFilter.value) l = l.filter((n) => (n.topicTags ?? []).includes(topicFilter.value));
+  return l;
+});
+const filteredUnpublished = computed(() => {
+  let l = data.value.unpublishedList;
+  if (accountFilter.value) l = l.filter((n) => n.kosUserName?.includes(accountFilter.value));
+  if (topicFilter.value) l = l.filter((n) => (n.topicTags ?? []).includes(topicFilter.value));
+  return l;
+});
+const topicOptions = computed(() =>
+  (data.value.topics ?? []).map((t) => ({ label: `${t.name} (${t.count})`, value: t.name })),
 );
 
 const unpublishedColumns = [
   { title: '标题', dataIndex: 'title', key: 'title', ellipsis: true },
+  { title: '话题', key: 'topicTags', width: 200, ellipsis: true, customRender: ({ text: _t, record }) => (record.topicTags ?? []).join('、') || '-' },
   { title: 'KOS账号', dataIndex: 'kosUserName', key: 'kosUserName', width: 180, ellipsis: true },
   { title: '状态', dataIndex: 'statusName', key: 'statusName', width: 110 },
   { title: '更新时间', key: 'updatedAt', width: 160, customRender: ({ text: _t, record }) => fmtTime(record.updatedAt) },
@@ -452,6 +472,27 @@ onMounted(reload);
 }
 
 .pub-time { margin-left: 6px; }
+
+/* 话题分类标签（底表导入映射后展示） */
+.topic-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 10px 0;
+}
+
+.topic-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: #eef2ff;
+  color: #4f46e5;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 8px;
+  border-radius: 9px;
+}
 
 .metrics {
   display: flex;
