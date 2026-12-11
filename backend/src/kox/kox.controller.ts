@@ -220,11 +220,13 @@ export class KoxController {
   ) {
     const res = await this.koxService.notes(query);
     // 「AI笔记」标记：noteId 命中 partner 素材推送已发布集合（brand6 AI 笔记分析）
+    // 响应经全局序列化为 snake_case（note_id），读写两种键兼容
     const brandId = query.brandId ? Number(query.brandId) : undefined;
     if (brandId === 6 && Array.isArray((res as { list?: unknown[] }).list)) {
       const ids = await this.aiPushService.aiNoteIdSet(brandId);
-      for (const n of (res as { list: Array<{ noteId?: string }> }).list) {
-        (n as { is_ai_note?: boolean }).is_ai_note = !!n.noteId && ids.has(n.noteId);
+      for (const n of (res as { list: Array<{ noteId?: string; note_id?: string }> }).list) {
+        const noteId = n.noteId ?? n.note_id;
+        (n as { is_ai_note?: boolean }).is_ai_note = !!noteId && ids.has(noteId);
       }
     }
     return res;
