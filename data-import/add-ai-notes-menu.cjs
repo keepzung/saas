@@ -55,7 +55,7 @@ async function main() {
 
     const users = await prisma.user.findMany({
       where: { moduleIds: { has: sibling.id } },
-      select: { id: true, username: true, moduleIds: true },
+      select: { id: true, name: true, moduleIds: true },
     });
     let granted = 0;
     for (const u of users) {
