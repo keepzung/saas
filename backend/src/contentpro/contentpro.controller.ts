@@ -59,6 +59,22 @@ const UPLOAD_ROOT = process.env.UPLOAD_ROOT
     require('path').resolve(__dirname, '..', '..', 'uploads');
 const ALLOWED_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 
+/** 列表页缩略图：宽480 webp（体积约为原图5%），命名约定 xxx Thumb → xxx_thumb.webp；
+ *  前端按 URL 约定推导并对老图 onerror 回退原图，无需数据库字段。 */
+async function writeThumb(absPath: string, buffer: Buffer): Promise<void> {
+  try {
+    const sharp = require('sharp');
+    const thumbPath = absPath.replace(/\.[^.]+$/, '') + '_thumb.webp';
+    await sharp(buffer)
+      .rotate()
+      .resize({ width: 480, withoutEnlargement: true })
+      .webp({ quality: 78 })
+      .toFile(thumbPath);
+  } catch {
+    // 缩略图失败不影响上传；前端会回退原图
+  }
+}
+
 @Controller()
 @UseGuards(JwtAuthGuard, BrandAccessGuard)
 export class ContentproController {
@@ -144,7 +160,7 @@ export class ContentproController {
 
   @Post('content-pro/upload')
   @UseInterceptors(FileInterceptor('file'))
-  upload(@UploadedFile() file: unknown, @Query('brandId') brandId?: string) {
+  async upload(@UploadedFile() file: unknown, @Query('brandId') brandId?: string) {
     const f = file as { originalname?: string; buffer?: Buffer } | undefined;
     if (!f?.buffer) {
       return { url: null, error: 'no file' };
@@ -157,7 +173,9 @@ export class ContentproController {
     const target = require('path').join(UPLOAD_ROOT, 'materials', dir);
     mkdirSync(target, { recursive: true });
     const filename = `${randomUUID()}${ext}`;
-    writeFileSync(require('path').join(target, filename), f.buffer);
+    const abs = require('path').join(target, filename);
+    writeFileSync(abs, f.buffer);
+    await writeThumb(abs, f.buffer);
     return { url: `/uploads/materials/${dir}/${filename}` };
   }
 

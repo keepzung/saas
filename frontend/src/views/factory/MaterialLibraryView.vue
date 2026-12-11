@@ -102,7 +102,7 @@
             @click="toggleCheck(img.id)"
           >
             <a-checkbox :checked="checked.includes(img.id)" class="img-check" @click.stop @change="toggleCheck(img.id)" />
-            <img :src="img.url" loading="lazy" class="img-thumb" />
+            <img :src="thumbUrl(img.url)" loading="lazy" class="img-thumb" @error="$event.target.src = img.url" />
             <div class="img-tags">
               <a-tag v-if="img.product_name" class="img-tag prod">{{ img.product_name }}</a-tag>
               <a-tag v-if="img.set_name" class="img-tag set">{{ img.set_name }}</a-tag>
@@ -195,6 +195,7 @@ import {
 import PageWrapper from '../../components/PageWrapper.vue';
 import FilterTopbar from '../../components/FilterTopbar.vue';
 import { createProduct, getProducts } from '../../api/content';
+import { thumbUrl } from '../../utils/image';
 import { useAuthStore } from '../../stores/auth';
 import { BRAND_MATERIAL_TYPE_LABEL } from '../../config/brands';
 import {
