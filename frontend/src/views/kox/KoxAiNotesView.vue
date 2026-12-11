@@ -11,15 +11,7 @@
 
     <a-spin :spinning="loading">
       <a-alert
-        v-if="!data.configured"
-        type="info"
-        show-icon
-        style="margin-bottom: 16px"
-        message="素材推送拉取源未配置"
-        description="partner 素材推送列表按创建账号隔离，需配置能看见创建人（如李璐）素材的 partner 登录态（PartnerPushConfig）后同步。"
-      />
-      <a-alert
-        v-else-if="syncError"
+        v-if="syncError"
         type="warning"
         show-icon
         style="margin-bottom: 16px"
@@ -41,16 +33,16 @@
           <div class="stat-label">未发布</div>
         </div>
         <div class="stat-card">
-          <div class="stat-num">{{ fmt(s.totals.exposure) }}</div>
-          <div class="stat-label">全部曝光</div>
+          <div class="stat-num">{{ avg(s.totals.exposure) }}</div>
+          <div class="stat-label">篇均曝光</div>
         </div>
         <div class="stat-card">
-          <div class="stat-num">{{ fmt(s.totals.views) }}</div>
-          <div class="stat-label">全部阅读</div>
+          <div class="stat-num">{{ avg(s.totals.views) }}</div>
+          <div class="stat-label">篇均阅读</div>
         </div>
         <div class="stat-card">
-          <div class="stat-num">{{ fmt(interactionTotal) }}</div>
-          <div class="stat-label">全部互动</div>
+          <div class="stat-num">{{ avg(interactionTotal) }}</div>
+          <div class="stat-label">篇均互动</div>
         </div>
       </div>
 
@@ -201,6 +193,13 @@ const unpublishedColumns = [
 ];
 
 const fmt = (n) => (n ?? 0).toLocaleString();
+// 篇均口径：总量 ÷ 已发布笔记数（保留 1 位小数，无已发布时为 0）
+const avg = (n) => {
+  const base = s.value.publishedCount || 0;
+  if (!base) return '0';
+  const v = (n ?? 0) / base;
+  return v >= 100 ? Math.round(v).toLocaleString() : (Math.round(v * 10) / 10).toLocaleString();
+};
 const fmtTime = (t) => (t ? dayjs(t).format('YYYY-MM-DD HH:mm') : '-');
 const fmtDate = (t) => (t ? dayjs(t).format('MM-DD HH:mm') : '');
 
