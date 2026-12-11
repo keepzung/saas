@@ -89,7 +89,10 @@
           :class="{ active: accountFilter === a.name }"
           @click="accountFilter = accountFilter === a.name ? '' : a.name"
         >
-          <div class="avatar" :class="`c${i % 6}`">{{ a.name.slice(0, 1) }}</div>
+          <div v-if="a.latestNote?.coverUrl" class="account-cover" :title="a.latestNote?.title || a.name">
+            <img :src="a.latestNote.coverUrl" loading="lazy" referrerpolicy="no-referrer" @error="a.latestNote.coverUrl = null" />
+          </div>
+          <div v-else class="avatar" :class="`c${i % 6}`">{{ a.name.slice(0, 1) }}</div>
           <div class="account-info">
             <div class="account-name" :title="a.name">{{ a.name }}</div>
             <div class="account-sub">已发布 {{ a.published }} · 已推送 {{ a.pushed }}<template v-if="a.region"> · {{ a.region }}</template></div>
@@ -371,6 +374,23 @@ onMounted(reload);
   align-items: center;
   justify-content: center;
   flex: none;
+}
+
+/* 账号卡封面缩略图：该账号最新一篇笔记封面（3:4 竖图），无封面回退文字头像 */
+.account-cover {
+  width: 46px;
+  height: 60px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #f1f5f9;
+  flex: none;
+}
+
+.account-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .avatar.c0 { background: #6366f1; }

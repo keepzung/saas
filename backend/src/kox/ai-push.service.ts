@@ -304,18 +304,46 @@ export class AiPushService {
       },
     };
 
-    // 账号清单：按 KOS 账号聚合（region 取 KosAccount 匹配昵称）
+    // 账号清单：按 KOS 账号聚合（region 取 KosAccount 匹配昵称）；
+    // 每账号带最新一篇笔记封面（优先 KoxNote 本地封面，回退素材 noteImage CDN 图）
     const regionByNick = new Map(kosAccounts.map((a) => [a.nickname, a.regionName ?? '']));
-    const accountAgg = new Map<string, { name: string; pushed: number; published: number; region: string }>();
+    interface AccountAgg {
+      name: string;
+      pushed: number;
+      published: number;
+      region: string;
+      latestAt: string;
+      latest: { title?: string; coverUrl?: string; noteUrl?: string } | null;
+    }
+    const accountAgg = new Map<string, AccountAgg>();
     for (const r of pushRows) {
       const name = r.kosUserName?.split(',')[0]?.trim() || r.pushAccountName || '未分配';
       const key = r.kosUserId || name;
-      const cur = accountAgg.get(key) ?? { name, pushed: 0, published: 0, region: regionByNick.get(name) ?? '' };
+      const cur = accountAgg.get(key) ?? { name, pushed: 0, published: 0, region: regionByNick.get(name) ?? '', latestAt: '', latest: null };
       cur.pushed += 1;
       if (r.noteId) cur.published += 1;
+      // updatedAt 倒序取最新素材行；发布过的行优先做封面来源（KoxNote 封面稳定）
+      const k = r.noteId ? koxMap.get(r.noteId) : undefined;
+      const cand = {
+        title: r.title ?? undefined,
+        coverUrl: k?.coverUrl ?? r.coverUrl ?? undefined,
+        noteUrl: k?.noteUrl ?? undefined,
+        published: !!r.noteId,
+      };
+      const at = r.updatedAt.toISOString();
+      const better =
+        !cur.latest ||
+        (cand.published && !cur.latest.noteUrl) || // 有真实笔记链接的优先
+        (cand.published === !!cur.latest.noteUrl && at > cur.latestAt);
+      if (better && (cand.coverUrl || cand.title)) {
+        cur.latest = { title: cand.title, coverUrl: cand.coverUrl, noteUrl: cand.noteUrl };
+        cur.latestAt = at;
+      }
       accountAgg.set(key, cur);
     }
-    const accounts = [...accountAgg.values()].sort((a, b) => b.published - a.published || b.pushed - a.pushed);
+    const accounts = [...accountAgg.values()]
+      .map((a) => ({ name: a.name, pushed: a.pushed, published: a.published, region: a.region, latestNote: a.latest }))
+      .sort((a, b) => b.published - a.published || b.pushed - a.pushed);
 
     const notes = published
       .map((r) => {
