@@ -85,6 +85,9 @@ jobs:
   - { id: mcc-ndsp-backfill,  user: deploy, schedule: ["15 13 * * *"], category: sync, needs_cookie: all,
       desc: "MCC NDS 员工矩阵回补(NDS×3+员工矩阵 T-1×3)",
       line: "/opt/saas/deploy/cron-sync-mcc-ndsp-backfill.sh" }
+  - { id: ai-push-sync,       user: deploy, schedule: ["20 10 * * *", "20 16 * * *", "20 22 * * *"], category: sync,
+      desc: "特斯拉AI笔记推送同步(partner素材推送→PartnerPushNote落库,12-11; 依赖PartnerPushConfig独立cookie,未配置静默跳过)",
+      line: "/opt/saas/deploy/cron-ai-push-sync.sh" }
   - { id: stat-catchup,       user: deploy, schedule: ["40 0 * * *", "40 12 * * *", "10 14 * * *"], category: sync, needs_cookie: all,
       desc: "统计兜底三槽(00:40/12:40/14:10)",
       line: "/opt/saas/deploy/cron-sync-stat-catchup.sh" }
