@@ -90,8 +90,8 @@ if [ "$ok" != "1" ]; then
   echo "⛔ 后端健康检查失败（最后状态码: ${code:-无响应}），排查：pm2 logs saas-api --lines 50" >&2
   exit 1
 fi
-front=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
-  -H 'Host: marketineok.com' http://127.0.0.1/ 2>/dev/null || true)
+front=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 \
+  -H 'Host: marketineok.com' https://127.0.0.1/ 2>/dev/null || true)
 if [ "$front" != "200" ]; then
   echo "⛔ 前端健康检查失败（状态码: ${front:-无响应}）" >&2
   exit 1
