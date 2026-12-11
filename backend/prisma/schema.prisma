@@ -892,6 +892,8 @@ model PartnerPushNote {
   lastOperateAt     DateTime?
   // 话题分类标签（底表导入：笔记→话题映射，页面筛选数据源；底表结构未定先字符串数组）
   topicTags         String[] @default([])
+  // 目标人群标签（底表导入：笔记→细分人群映射，人群总结表数据源；同步不触碰）
+  audienceTags      String[] @default([])
   rawJson           Json?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt

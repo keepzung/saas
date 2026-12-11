@@ -6,6 +6,15 @@
         <a-radio-button value="30">近30天</a-radio-button>
         <a-radio-button value="all">全部</a-radio-button>
       </a-radio-group>
+      <a-range-picker
+        v-model:value="dateRange"
+        size="small"
+        style="width: 230px"
+        allow-clear
+        value-format="YYYY-MM-DD"
+        :placeholder="['开始日期', '结束日期']"
+        @change="onDateChange"
+      />
       <a-select
         v-model:value="topicFilter"
         size="small"
@@ -67,10 +76,55 @@
         </span>
       </div>
 
+      <!-- 内容与人群总结：全部已发布笔记的当前累计表现，不受下方筛选影响（底表导入后自动按选题/人群拆分） -->
+      <div class="section-title insight-title">
+        内容与人群总结
+        <span class="muted">{{ s.publishedCount }} 篇已发布 · 全量概览（下方筛选不改变本段总结）</span>
+      </div>
+      <div class="insight-grid">
+        <div class="insight-panel">
+          <div class="insight-head">内容类型分析<span class="muted">按笔记选题归类</span></div>
+          <p v-if="data.contentInsight" class="insight-text">{{ data.contentInsight }}</p>
+          <a-table
+            size="small"
+            :data-source="data.breakdowns?.topic ?? []"
+            :columns="breakdownColumns"
+            :pagination="false"
+            row-key="name"
+          />
+        </div>
+        <div class="insight-panel">
+          <div class="insight-head">目标人群分析<span class="muted">按细分人群归类</span></div>
+          <p v-if="data.audienceInsight" class="insight-text">{{ data.audienceInsight }}</p>
+          <a-table
+            size="small"
+            :data-source="data.breakdowns?.audience ?? []"
+            :columns="breakdownColumns"
+            :pagination="false"
+            row-key="name"
+          />
+        </div>
+      </div>
+
       <!-- 账号清单：点击筛选下方笔记 -->
       <div class="section-title">
         账号清单
-        <span class="muted">{{ data.accounts.length }} / {{ data.accounts.length }}</span>
+        <span class="muted">{{ visibleAccounts.length }} / {{ data.accounts.length }}</span>
+        <a-input
+          v-model:value="acctSearch"
+          size="small"
+          allow-clear
+          placeholder="搜索账号昵称"
+          style="width: 150px; margin-left: 12px"
+        />
+        <a-select
+          v-model:value="acctRegion"
+          size="small"
+          allow-clear
+          placeholder="全部大区"
+          style="width: 120px; margin-left: 8px"
+          :options="regionOptions"
+        />
         <a-tag
           v-if="accountFilter"
           closable
@@ -83,7 +137,7 @@
       </div>
       <div class="account-wall">
         <div
-          v-for="(a, i) in data.accounts"
+          v-for="(a, i) in visibleAccounts"
           :key="a.name + i"
           class="account-card"
           :class="{ active: accountFilter === a.name }"
@@ -124,6 +178,9 @@
           </div>
           <div v-if="n.topicTags && n.topicTags.length" class="topic-row">
             <span v-for="t in n.topicTags" :key="t" class="topic-tag" :title="t">{{ t }}</span>
+          </div>
+          <div v-if="n.audienceTags && n.audienceTags.length" class="topic-row">
+            <span v-for="t in n.audienceTags" :key="t" class="topic-tag audience" :title="t">{{ t }}</span>
           </div>
           <div v-if="n.metrics" class="metrics">
             <span>♡ {{ fmt(n.metrics.likes) }}</span>
@@ -173,7 +230,20 @@ const syncError = ref('');
 const accountFilter = ref('');
 const topicFilter = ref(undefined);
 const noteTab = ref('published');
-const data = ref({ summary: emptySummary(), accounts: [], notes: [], unpublishedList: [], topics: [], configured: false });
+const dateRange = ref(null); // [start, end] YYYY-MM-DD（选定后覆盖快捷区间）
+const acctSearch = ref('');
+const acctRegion = ref(undefined);
+const data = ref({
+  summary: emptySummary(),
+  accounts: [],
+  notes: [],
+  unpublishedList: [],
+  topics: [],
+  configured: false,
+  contentInsight: '',
+  audienceInsight: '',
+  breakdowns: { topic: [], audience: [] },
+});
 
 function emptySummary() {
   return {
@@ -206,13 +276,36 @@ const filteredUnpublished = computed(() => {
 const topicOptions = computed(() =>
   (data.value.topics ?? []).map((t) => ({ label: `${t.name} (${t.count})`, value: t.name })),
 );
+const regionOptions = computed(() => {
+  const set = new Set();
+  for (const a of data.value.accounts) if (a.region) set.add(a.region);
+  return [...set].sort().map((r) => ({ label: r, value: r }));
+});
+const visibleAccounts = computed(() =>
+  data.value.accounts.filter(
+    (a) =>
+      (!acctSearch.value || a.name?.includes(acctSearch.value.trim())) &&
+      (!acctRegion.value || a.region === acctRegion.value),
+  ),
+);
 
 const unpublishedColumns = [
   { title: '标题', dataIndex: 'title', key: 'title', ellipsis: true },
   { title: '话题', key: 'topicTags', width: 200, ellipsis: true, customRender: ({ text: _t, record }) => (record.topicTags ?? []).join('、') || '-' },
+  { title: '人群', key: 'audienceTags', width: 160, ellipsis: true, customRender: ({ text: _t, record }) => (record.audienceTags ?? []).join('、') || '-' },
   { title: 'KOS账号', dataIndex: 'kosUserName', key: 'kosUserName', width: 180, ellipsis: true },
   { title: '状态', dataIndex: 'statusName', key: 'statusName', width: 110 },
   { title: '更新时间', key: 'updatedAt', width: 160, customRender: ({ text: _t, record }) => fmtTime(record.updatedAt) },
+];
+
+// 内容类型/目标人群总结表（全量已发布口径）
+const breakdownColumns = [
+  { title: '分类', dataIndex: 'name', key: 'name', ellipsis: true },
+  { title: '篇数', dataIndex: 'notes', key: 'notes', width: 56, align: 'right' },
+  { title: '曝光', key: 'exposure', width: 78, align: 'right', customRender: ({ record }) => fmt(record.exposure) },
+  { title: '阅读', key: 'reads', width: 78, align: 'right', customRender: ({ record }) => fmt(record.reads) },
+  { title: '互动', key: 'interacts', width: 78, align: 'right', customRender: ({ record }) => fmt(record.interacts) },
+  { title: '篇均阅读', key: 'avgReads', width: 82, align: 'right', customRender: ({ record }) => avgNum(record.avgReads) },
 ];
 
 const fmt = (n) => (n ?? 0).toLocaleString();
@@ -225,6 +318,8 @@ const avg = (n) => {
 };
 const fmtTime = (t) => (t ? dayjs(t).format('YYYY-MM-DD HH:mm') : '-');
 const fmtDate = (t) => (t ? dayjs(t).format('MM-DD HH:mm') : '');
+const avgNum = (v) =>
+  (v ?? 0) >= 100 ? Math.round(v).toLocaleString() : (Math.round((v ?? 0) * 10) / 10).toLocaleString();
 
 function statusColor(st) {
   if (st === 6) return 'green';
@@ -234,6 +329,9 @@ function statusColor(st) {
 }
 
 function rangeParams() {
+  if (dateRange.value && dateRange.value.length === 2 && dateRange.value[0] && dateRange.value[1]) {
+    return { start: dateRange.value[0], end: dateRange.value[1] };
+  }
   if (quick.value === 'all') return {};
   const days = Number(quick.value);
   return { start: dayjs().subtract(days - 1, 'day').format('YYYY-MM-DD'), end: dayjs().format('YYYY-MM-DD') };
@@ -253,6 +351,12 @@ async function reload() {
 }
 
 function onQuickChange() {
+  dateRange.value = null; // 快捷区间与自选日期互斥
+  reload();
+}
+
+function onDateChange() {
+  quick.value = dateRange.value?.length === 2 && dateRange.value[0] ? null : '30'; // 清空回退近30天
   reload();
 }
 
@@ -329,6 +433,45 @@ onMounted(reload);
 }
 
 .sync-time { color: #94a3b8; }
+
+/* 内容与人群总结：两栏聚合表 + 解读段 */
+.insight-title { margin-top: 2px; }
+
+.insight-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+@media (max-width: 1400px) {
+  .insight-grid { grid-template-columns: 1fr; }
+}
+
+.insight-panel {
+  background: #fff;
+  border: 1px solid #f1f5f9;
+  border-radius: 10px;
+  padding: 12px 14px;
+  min-width: 0;
+}
+
+.insight-head {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1e293b;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.insight-text {
+  font-size: 12px;
+  color: #64748b;
+  line-height: 1.7;
+  margin: 0 0 10px;
+}
 
 .section-title {
   font-size: 14px;
@@ -512,6 +655,12 @@ onMounted(reload);
   line-height: 18px;
   padding: 0 8px;
   border-radius: 9px;
+}
+
+/* 人群标签（青色系与话题区分） */
+.topic-tag.audience {
+  background: #ecfeff;
+  color: #0e7490;
 }
 
 .metrics {

@@ -363,6 +363,7 @@ export class AiPushService {
           noteUrl: k?.noteUrl ?? null,
           kosUserName: r.kosUserName,
           topicTags: r.topicTags,
+          audienceTags: r.audienceTags,
           pushStatus: r.pushStatus,
           statusName: PUSH_STATUS_NAMES[r.pushStatus ?? 0] ?? `状态${r.pushStatus ?? '?'}`,
           publishTime: (k?.publishTime ?? r.publishTime)?.toISOString() ?? null,
@@ -389,6 +390,7 @@ export class AiPushService {
         title: r.title,
         kosUserName: r.kosUserName,
         topicTags: r.topicTags,
+        audienceTags: r.audienceTags,
         pushStatus: r.pushStatus,
         statusName: PUSH_STATUS_NAMES[r.pushStatus ?? 0] ?? `状态${r.pushStatus ?? '?'}`,
         updatedAt: r.updatedAt.toISOString(),
@@ -406,6 +408,55 @@ export class AiPushService {
       .sort((a, b) => b[1] - a[1])
       .map(([name, count]) => ({ name, count }));
 
-    return { summary, accounts, notes, unpublishedList, topics, configured: !!config?.cookie };
+    // 内容与人群总结（口径=全部已发布笔记的当前累计表现，不受本页日期/话题/账号筛选影响）
+    // 标签未导入时归入「未分类」，底表导入后自动按选题/人群拆分
+    const mkBreakdown = (tagOf: (r: (typeof published)[number]) => string[]) => {
+      const m = new Map<string, { notes: number; exposure: number; reads: number; interacts: number }>();
+      for (const r of published) {
+        const k = koxMap.get(r.noteId!);
+        const tags = tagOf(r).filter(Boolean);
+        for (const t of tags.length ? tags : ['未分类']) {
+          const cur = m.get(t) ?? { notes: 0, exposure: 0, reads: 0, interacts: 0 };
+          cur.notes += 1;
+          cur.exposure += k?.exposure ?? 0;
+          cur.reads += k?.views ?? 0;
+          cur.interacts += (k?.likes ?? 0) + (k?.comments ?? 0) + (k?.shares ?? 0) + (k?.collects ?? 0);
+          m.set(t, cur);
+        }
+      }
+      return [...m.entries()]
+        .map(([name, v]) => ({ name, notes: v.notes, exposure: v.exposure, reads: v.reads, interacts: v.interacts, avgReads: v.notes ? v.reads / v.notes : 0 }))
+        .sort((a, b) => b.reads - a.reads || b.notes - a.notes);
+    };
+    const topicBreakdown = mkBreakdown((r) => r.topicTags ?? []);
+    const audienceBreakdown = mkBreakdown((r) => r.audienceTags ?? []);
+
+    const num = (n: number) => Math.round(n).toLocaleString('zh-CN');
+    const mkInsight = (rows: typeof topicBreakdown, totalReads: number, dimension: string): string => {
+      if (!rows.length || !published.length) return '';
+      const top = rows[0];
+      const lead = `共 ${published.length} 篇已发布笔记，覆盖 ${rows.length} 个${dimension}方向。`;
+      if (totalReads <= 0) {
+        return `${lead}表现数据待回填（T+1），当前${dimension}最多的是「${top.name}」${top.notes} 篇。`;
+      }
+      const pct = Math.round((top.reads / totalReads) * 100);
+      const parts = [
+        `「${top.name}」是当前主要阅读来源：${top.notes} 篇带来 ${num(top.reads)} 次阅读（占 ${pct}%，篇均 ${num(top.avgReads)}）`,
+      ];
+      const topInteract = [...rows].sort((a, b) => b.interacts - a.interacts)[0];
+      if (topInteract && topInteract.interacts > 0 && topInteract.name !== top.name) {
+        parts.push(`互动则集中在「${topInteract.name}」（${num(topInteract.interacts)} 次）`);
+      }
+      return lead + parts.join('；') + '。';
+    };
+    const sumReads = (rows: typeof topicBreakdown) => rows.reduce((s, r) => s + r.reads, 0);
+    const contentInsight = mkInsight(topicBreakdown, sumReads(topicBreakdown), '选题');
+    const audienceInsight = mkInsight(audienceBreakdown, sumReads(audienceBreakdown), '人群');
+
+    return {
+      summary, accounts, notes, unpublishedList, topics, configured: !!config?.cookie,
+      contentInsight, audienceInsight,
+      breakdowns: { topic: topicBreakdown, audience: audienceBreakdown },
+    };
   }
 }
