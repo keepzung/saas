@@ -107,17 +107,24 @@ export class AiPushService {
     return Number.isNaN(d.getTime()) ? undefined : d;
   }
 
+  // 创建人字段形如「李璐(685a18fe...)」，剥掉括号内 userId 后缀
+  private static creator(s?: string): string {
+    return (s ?? '').replace(/\(.*$/, '').trim();
+  }
+
   private normalize(brandId: number, row: RawRow) {
     const materialId =
       AiPushService.asString(row, ['materialId', 'agentMaterialId', 'id', 'proxyMaterialId']) ?? '';
+    const materialType = AiPushService.asInt(row, ['materialType', 'contentType']);
+    const userType = AiPushService.asInt(row, ['userType']);
     return {
       brandId,
       materialId,
-      uploadBatchId: AiPushService.asString(row, ['uploadBatchId', 'batchId', 'uploadBatchNO']),
-      title: AiPushService.asString(row, ['title', 'noteTitle', 'materialTitle']),
+      uploadBatchId: AiPushService.asString(row, ['uploadBatchId', 'batchCode', 'batchId']),
+      title: AiPushService.asString(row, ['title', 'noteTitle', 'materialTitle'])?.trim(),
       noteId: AiPushService.asString(row, ['noteId', 'noteMaterialId', 'materialNoteId']),
-      coverUrl: AiPushService.asString(row, ['coverUrl', 'cover', 'coverImage', 'firstImage']),
-      contentType: AiPushService.asString(row, ['contentType', 'materialContentType', 'contentForm']),
+      coverUrl: AiPushService.asString(row, ['coverUrl', 'noteImage', 'cover', 'coverImage']),
+      contentType: materialType === 2 ? '视频' : materialType === 1 ? '图文' : undefined,
       productionType: AiPushService.asInt(row, ['productionType', 'materialProductionType']),
       pushStatus: AiPushService.asInt(row, ['pushStatus', 'status']),
       kosUserId: AiPushService.asString(row, ['kosUserId', 'kosAccountId', 'kosUserIds']),
@@ -125,12 +132,12 @@ export class AiPushService {
       pushAccountId: AiPushService.asString(row, ['pushAccountId', 'sellerAccountId', 'accountId']),
       pushAccountName: AiPushService.asString(row, ['pushAccountName', 'accountName', 'sellerAccountName']),
       customerName: AiPushService.asString(row, ['customerName', 'customerUserName']),
-      promotionIdentity: AiPushService.asString(row, ['promotionIdentity', 'userType', 'spreadIdentity']),
-      preReviewStatus: AiPushService.asString(row, ['preReviewStatus', 'preAuditStatus']),
+      promotionIdentity: userType === 1 ? '品牌账号' : userType != null ? '员工账号' : undefined,
+      preReviewStatus: AiPushService.asString(row, ['preReviewStatus', 'pretrialStatus', 'preAuditStatus']),
       scheduledTime: AiPushService.asDate(row, ['scheduledTime', 'timingPublishTime']),
       publishTime: AiPushService.asDate(row, ['publishTime', 'publishDate', 'notePublishTime']),
-      creatorName: AiPushService.asString(row, ['creatorName', 'createUser', 'creator']),
-      lastOperatorName: AiPushService.asString(row, ['lastOperatorName', 'lastUpdateUser']),
+      creatorName: AiPushService.creator(AiPushService.asString(row, ['creatorName', 'createUser', 'creator'])),
+      lastOperatorName: AiPushService.creator(AiPushService.asString(row, ['lastOperatorName', 'lastUpdateUser'])),
       lastOperateAt: AiPushService.asDate(row, ['lastOperateAt', 'lastOperateTime', 'updateTime', 'lastUpdateTime']),
       rawJson: row as object,
     };
@@ -181,7 +188,9 @@ export class AiPushService {
     let upserted = 0;
     for (const raw of rows) {
       const n = this.normalize(brandId, raw);
-      if (!n.materialId) continue; // 无唯一标识的行跳过（rawJson 已整体落库无损失的前提）
+      if (!n.materialId) continue; // 无唯一标识的行跳过
+      // 接口的 creatorName 参数实测不生效（返回代理商全量素材），本地按目标创建人过滤
+      if (config.creatorName && n.creatorName !== config.creatorName) continue;
       await this.prisma.partnerPushNote.upsert({
         where: { brandId_materialId: { brandId, materialId: n.materialId } },
         create: n,
@@ -189,11 +198,19 @@ export class AiPushService {
       });
       upserted += 1;
     }
+    // 清理历史上误入的非目标创建人行（如曾未过滤全量落库）
+    const removed = config.creatorName
+      ? await this.prisma.partnerPushNote.deleteMany({
+          where: { brandId, creatorName: { not: config.creatorName } },
+        })
+      : null;
     await this.prisma.partnerPushConfig.update({
       where: { brandId },
       data: { lastSyncAt: new Date(), lastError: null },
     });
-    this.logger.log(`brand${brandId} 素材推送同步: 平台total=${total} 拉取=${rows.length} 落库=${upserted}`);
+    this.logger.log(
+      `brand${brandId} 素材推送同步: 平台total=${total} 拉取=${rows.length} 落库=${upserted}${removed ? ` 清理=${removed.count}` : ''}`,
+    );
     return { pulled: rows.length, upserted, total };
   }
 
