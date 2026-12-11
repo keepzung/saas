@@ -65,6 +65,7 @@
               loading="lazy"
             />
             <span v-if="n.is_rtb_adver === true" class="promo-tag">投流</span>
+            <span v-if="n.is_ai_note" class="ai-note-tag">AI笔记</span>
           </div>
           <div class="title" :title="n.title">{{ n.title }}</div>
           <div class="author">@{{ n.author_name }}</div>
@@ -269,6 +270,18 @@ onMounted(() => {
   top: 8px;
   right: 8px;
   background: rgba(220, 38, 38, 0.9);
+  color: #fff;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+
+/* AI笔记标记：与「投流」并列，靠左上角（紫色），命中 partner 素材推送已发布集合 */
+.ai-note-tag {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  background: rgba(99, 102, 241, 0.92);
   color: #fff;
   font-size: 11px;
   padding: 2px 8px;

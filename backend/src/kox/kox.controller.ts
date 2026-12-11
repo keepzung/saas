@@ -15,11 +15,33 @@ import {
 import { Request } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ImportAccountRow, KoxService } from './kox.service';
+import { AiPushService } from './ai-push.service';
 
 @Controller()
 @UseGuards(JwtAuthGuard)
 export class KoxController {
-  constructor(private koxService: KoxService) {}
+  constructor(
+    private koxService: KoxService,
+    private aiPushService: AiPushService,
+  ) {}
+
+  @Get('kox/ai-push/overview')
+  aiPushOverview(
+    @Query()
+    query: { brandId?: string; start?: string; end?: string },
+  ) {
+    const brandId = query.brandId ? Number(query.brandId) : 6;
+    return this.aiPushService.overview(brandId, query.start, query.end);
+  }
+
+  @Post('kox/ai-push/sync')
+  async aiPushSync(@Body() body: { brandId?: number }) {
+    try {
+      return await this.aiPushService.sync(body?.brandId ?? 6);
+    } catch (e) {
+      return { error: (e as Error).message };
+    }
+  }
 
   @Get('kox/accounts')
   accounts(
@@ -176,7 +198,7 @@ export class KoxController {
   }
 
   @Get('kox/notes')
-  notes(
+  async notes(
     @Query()
     query: {
       brandId?: string;
@@ -196,7 +218,16 @@ export class KoxController {
       page_size?: string;
     },
   ) {
-    return this.koxService.notes(query);
+    const res = await this.koxService.notes(query);
+    // 「AI笔记」标记：noteId 命中 partner 素材推送已发布集合（brand6 AI 笔记分析）
+    const brandId = query.brandId ? Number(query.brandId) : undefined;
+    if (brandId === 6 && Array.isArray((res as { list?: unknown[] }).list)) {
+      const ids = await this.aiPushService.aiNoteIdSet(brandId);
+      for (const n of (res as { list: Array<{ noteId?: string }> }).list) {
+        (n as { is_ai_note?: boolean }).is_ai_note = !!n.noteId && ids.has(n.noteId);
+      }
+    }
+    return res;
   }
 
   @Get('kox/notes/summary')

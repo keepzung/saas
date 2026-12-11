@@ -60,3 +60,9 @@ export const getMddOverview = (params) =>
 
 export const getMddNoteCompliance = (params) =>
   request.get('/kox/mdd/note-compliance', { params });
+
+export const getAiPushOverview = (params) =>
+  request.get('/kox/ai-push/overview', { params });
+
+export const triggerAiPushSync = (data) =>
+  request.post('/kox/ai-push/sync', data);

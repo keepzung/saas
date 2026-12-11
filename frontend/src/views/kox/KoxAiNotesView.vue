@@ -1,0 +1,472 @@
+<template>
+  <PageWrapper title="AI笔记分析" subtitle="乐允内容工厂 AI 生成笔记的推送与发布表现">
+    <template #extra>
+      <a-radio-group v-model:value="quick" size="small" @change="onQuickChange">
+        <a-radio-button value="7">近7天</a-radio-button>
+        <a-radio-button value="30">近30天</a-radio-button>
+        <a-radio-button value="all">全部</a-radio-button>
+      </a-radio-group>
+      <a-button size="small" :loading="syncing" @click="onSync">同步推送记录</a-button>
+    </template>
+
+    <a-spin :spinning="loading">
+      <a-alert
+        v-if="!data.configured"
+        type="info"
+        show-icon
+        style="margin-bottom: 16px"
+        message="素材推送拉取源未配置"
+        description="partner 素材推送列表按创建账号隔离，需配置能看见创建人（如李璐）素材的 partner 登录态（PartnerPushConfig）后同步。"
+      />
+      <a-alert
+        v-else-if="syncError"
+        type="warning"
+        show-icon
+        style="margin-bottom: 16px"
+        :message="`最近一次同步失败：${syncError}`"
+      />
+
+      <!-- 汇总卡：投喂 → 发布 漏斗 -->
+      <div class="stat-row">
+        <div class="stat-card">
+          <div class="stat-num">{{ fmt(s.pushedTotal) }}</div>
+          <div class="stat-label">推送素材</div>
+        </div>
+        <div class="stat-card good">
+          <div class="stat-num">{{ fmt(s.publishedCount) }}</div>
+          <div class="stat-label">已发布</div>
+        </div>
+        <div class="stat-card warn">
+          <div class="stat-num">{{ fmt(s.unpublishedCount) }}</div>
+          <div class="stat-label">未发布</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-num">{{ fmt(s.totals.exposure) }}</div>
+          <div class="stat-label">全部曝光</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-num">{{ fmt(s.totals.views) }}</div>
+          <div class="stat-label">全部阅读</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-num">{{ fmt(interactionTotal) }}</div>
+          <div class="stat-label">全部互动</div>
+        </div>
+      </div>
+
+      <!-- 互动分解 -->
+      <div class="mini-row">
+        <span>点赞 {{ fmt(s.totals.likes) }}</span>
+        <span>评论 {{ fmt(s.totals.comments) }}</span>
+        <span>分享 {{ fmt(s.totals.shares) }}</span>
+        <span>收藏 {{ fmt(s.totals.collects) }}</span>
+        <span>关注 {{ fmt(s.totals.follow) }}</span>
+        <span v-if="s.lastSyncAt" class="sync-time">最近同步 {{ fmtTime(s.lastSyncAt) }}</span>
+        <span v-if="s.statusDist.length" class="sync-time">
+          状态分布：{{ s.statusDist.map((d) => `${d.name} ${d.count}`).join(' · ') }}
+        </span>
+      </div>
+
+      <!-- 账号清单：点击筛选下方笔记 -->
+      <div class="section-title">
+        账号清单
+        <span class="muted">{{ data.accounts.length }} / {{ data.accounts.length }}</span>
+        <a-tag
+          v-if="accountFilter"
+          closable
+          color="blue"
+          style="margin-left: 8px"
+          @close="accountFilter = ''"
+        >
+          {{ accountFilter }}
+        </a-tag>
+      </div>
+      <div class="account-wall">
+        <div
+          v-for="(a, i) in data.accounts"
+          :key="a.name + i"
+          class="account-card"
+          :class="{ active: accountFilter === a.name }"
+          @click="accountFilter = accountFilter === a.name ? '' : a.name"
+        >
+          <div class="avatar" :class="`c${i % 6}`">{{ a.name.slice(0, 1) }}</div>
+          <div class="account-info">
+            <div class="account-name" :title="a.name">{{ a.name }}</div>
+            <div class="account-sub">已发布 {{ a.published }} · 已推送 {{ a.pushed }}<template v-if="a.region"> · {{ a.region }}</template></div>
+          </div>
+        </div>
+        <a-empty v-if="!data.accounts.length && !loading" description="暂无账号数据" :image-style="{ height: '40px' }" style="grid-column: 1 / -1" />
+      </div>
+
+      <!-- 笔记内容 -->
+      <div class="section-title">
+        笔记内容
+        <a-radio-group v-model:value="noteTab" size="small" style="margin-left: 12px">
+          <a-radio-button value="published">已发布</a-radio-button>
+          <a-radio-button value="unpublished">未发布</a-radio-button>
+        </a-radio-group>
+      </div>
+
+      <div v-if="noteTab === 'published'" class="wall">
+        <div v-for="n in filteredNotes" :key="n.materialId" class="card" @click="openNote(n)">
+          <div class="cover">
+            <img v-if="n.coverUrl" :src="n.coverUrl" loading="lazy" referrerpolicy="no-referrer" />
+            <div v-else class="cover-ph">📝</div>
+            <span class="ai-tag">AI笔记</span>
+          </div>
+          <div class="title" :title="n.title">{{ n.title || '(无标题)' }}</div>
+          <div class="author">
+            @{{ n.kosUserName || '未知账号' }}
+            <span class="pub-time">{{ fmtDate(n.publishTime) }}</span>
+          </div>
+          <div v-if="n.metrics" class="metrics">
+            <span>♡ {{ fmt(n.metrics.likes) }}</span>
+            <span>💬 {{ fmt(n.metrics.comments) }}</span>
+            <span>⭐ {{ fmt(n.metrics.collects) }}</span>
+            <span>🔗 {{ fmt(n.metrics.shares) }}</span>
+          </div>
+          <div class="foot" v-if="n.metrics">
+            曝光 {{ fmt(n.metrics.exposure) }} · 阅读 {{ fmt(n.metrics.views) }}<template v-if="n.metrics.follow"> · 关注 {{ fmt(n.metrics.follow) }}</template>
+          </div>
+          <div class="foot nomatch" v-else>已发布 · 表现数据回填中</div>
+        </div>
+        <a-empty v-if="!filteredNotes.length && !loading" description="暂无已发布笔记" :image-style="{ height: '40px' }" style="grid-column: 1 / -1" />
+      </div>
+
+      <a-table
+        v-else
+        size="small"
+        :data-source="filteredUnpublished"
+        :columns="unpublishedColumns"
+        :pagination="{ pageSize: 20, showTotal: (t) => `共 ${t} 条` }"
+        row-key="materialId"
+      >
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'statusName'">
+            <a-tag :color="statusColor(record.pushStatus)">{{ record.statusName }}</a-tag>
+          </template>
+        </template>
+      </a-table>
+    </a-spin>
+  </PageWrapper>
+</template>
+
+<script setup>
+import { computed, onMounted, ref } from 'vue';
+import { message } from 'ant-design-vue';
+import dayjs from 'dayjs';
+import PageWrapper from '../../components/PageWrapper.vue';
+import { getAiPushOverview, triggerAiPushSync } from '../../api/kox';
+import { useAuthStore } from '../../stores/auth';
+
+const auth = useAuthStore();
+const quick = ref('30');
+const loading = ref(false);
+const syncing = ref(false);
+const syncError = ref('');
+const accountFilter = ref('');
+const noteTab = ref('published');
+const data = ref({ summary: emptySummary(), accounts: [], notes: [], unpublishedList: [], configured: false });
+
+function emptySummary() {
+  return {
+    pushedTotal: 0,
+    publishedCount: 0,
+    unpublishedCount: 0,
+    aigcCount: 0,
+    statusDist: [],
+    lastSyncAt: null,
+    totals: { exposure: 0, views: 0, likes: 0, comments: 0, shares: 0, collects: 0, follow: 0 },
+  };
+}
+
+const s = computed(() => ({ ...emptySummary(), ...data.value.summary }));
+const interactionTotal = computed(() =>
+  s.value.totals.likes + s.value.totals.comments + s.value.totals.shares + s.value.totals.collects + s.value.totals.follow,
+);
+const filteredNotes = computed(() =>
+  !accountFilter.value ? data.value.notes : data.value.notes.filter((n) => n.kosUserName?.includes(accountFilter.value)),
+);
+const filteredUnpublished = computed(() =>
+  !accountFilter.value
+    ? data.value.unpublishedList
+    : data.value.unpublishedList.filter((n) => n.kosUserName?.includes(accountFilter.value)),
+);
+
+const unpublishedColumns = [
+  { title: '标题', dataIndex: 'title', key: 'title', ellipsis: true },
+  { title: 'KOS账号', dataIndex: 'kosUserName', key: 'kosUserName', width: 180, ellipsis: true },
+  { title: '状态', dataIndex: 'statusName', key: 'statusName', width: 110 },
+  { title: '更新时间', key: 'updatedAt', width: 160, customRender: ({ text: _t, record }) => fmtTime(record.updatedAt) },
+];
+
+const fmt = (n) => (n ?? 0).toLocaleString();
+const fmtTime = (t) => (t ? dayjs(t).format('YYYY-MM-DD HH:mm') : '-');
+const fmtDate = (t) => (t ? dayjs(t).format('MM-DD HH:mm') : '');
+
+function statusColor(st) {
+  if (st === 6) return 'green';
+  if (st === 5 || st === 7) return 'red';
+  if (st === 8) return 'orange';
+  return 'blue';
+}
+
+function rangeParams() {
+  if (quick.value === 'all') return {};
+  const days = Number(quick.value);
+  return { start: dayjs().subtract(days - 1, 'day').format('YYYY-MM-DD'), end: dayjs().format('YYYY-MM-DD') };
+}
+
+async function reload() {
+  loading.value = true;
+  try {
+    const res = await getAiPushOverview({ brandId: auth.currentBrandId ?? 6, ...rangeParams() });
+    data.value = { ...emptySummary(), ...res, summary: { ...emptySummary(), ...(res.summary ?? {}) } };
+    syncError.value = '';
+  } catch (e) {
+    message.error(e.message || '加载AI笔记分析失败');
+  } finally {
+    loading.value = false;
+  }
+}
+
+function onQuickChange() {
+  reload();
+}
+
+async function onSync() {
+  syncing.value = true;
+  try {
+    const res = await triggerAiPushSync({ brandId: 6 });
+    if (res?.error) {
+      syncError.value = res.error;
+      message.warning(res.error);
+    } else {
+      message.success(`同步完成：拉取 ${res.pulled} 条 / 落库 ${res.upserted} 条`);
+      await reload();
+    }
+  } catch (e) {
+    message.error(e.message || '同步失败');
+  } finally {
+    syncing.value = false;
+  }
+}
+
+function openNote(n) {
+  if (n.noteUrl) window.open(n.noteUrl, '_blank');
+  else message.info('该笔记暂无链接');
+}
+
+onMounted(reload);
+</script>
+
+<style scoped>
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+@media (max-width: 1400px) {
+  .stat-row {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+.stat-card {
+  background: #fff;
+  border: 1px solid #f1f5f9;
+  border-radius: 10px;
+  padding: 12px 16px;
+}
+
+.stat-card.good .stat-num { color: #16a34a; }
+.stat-card.warn .stat-num { color: #d97706; }
+
+.stat-num {
+  font-size: 22px;
+  font-weight: 700;
+  color: #1e293b;
+  line-height: 1.2;
+}
+
+.stat-label {
+  font-size: 12px;
+  color: var(--color-text-secondary, #94a3b8);
+  margin-top: 2px;
+}
+
+.mini-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 12px;
+  color: #64748b;
+  padding: 4px 2px 14px;
+}
+
+.sync-time { color: #94a3b8; }
+
+.section-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #1e293b;
+  margin: 6px 0 10px;
+  display: flex;
+  align-items: center;
+}
+
+.muted { color: #94a3b8; font-weight: 400; margin-left: 6px; }
+
+.account-wall {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.account-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #fff;
+  border: 1px solid #f1f5f9;
+  border-radius: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.account-card:hover { border-color: #93c5fd; }
+.account-card.active { border-color: #3b82f6; box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.15); }
+
+.avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.avatar.c0 { background: #6366f1; }
+.avatar.c1 { background: #ec4899; }
+.avatar.c2 { background: #14b8a6; }
+.avatar.c3 { background: #f59e0b; }
+.avatar.c4 { background: #8b5cf6; }
+.avatar.c5 { background: #0ea5e9; }
+
+.account-info { min-width: 0; }
+
+.account-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1e293b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.account-sub { font-size: 12px; color: #94a3b8; }
+
+.wall {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 14px;
+}
+
+@media (max-width: 1500px) {
+  .wall { grid-template-columns: repeat(4, 1fr); }
+}
+
+.card {
+  border: 1px solid #f1f5f9;
+  border-radius: 12px;
+  overflow: hidden;
+  cursor: pointer;
+  background: #fff;
+  transition: transform 0.15s, box-shadow 0.2s;
+}
+
+.card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
+}
+
+.cover {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  background: #f1f5f9;
+}
+
+.cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cover-ph {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 40px;
+}
+
+.ai-tag {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  background: rgba(99, 102, 241, 0.92);
+  color: #fff;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+
+.title {
+  padding: 8px 10px 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1e293b;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 36px;
+}
+
+.author {
+  padding: 0 10px;
+  font-size: 12px;
+  color: #94a3b8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pub-time { margin-left: 6px; }
+
+.metrics {
+  display: flex;
+  gap: 8px;
+  padding: 6px 10px 2px;
+  font-size: 12px;
+  color: var(--color-text-secondary, #64748b);
+}
+
+.foot {
+  padding: 4px 10px 10px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.foot.nomatch { color: #cbd5e1; }
+</style>

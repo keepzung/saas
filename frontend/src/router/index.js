@@ -153,6 +153,11 @@ const routes = [
         meta: { title: '热门内容' },
       },
       {
+        path: '/kox_df/operation-analysis/ai-notes',
+        component: () => import('../views/kox/KoxAiNotesView.vue'),
+        meta: { title: 'AI笔记分析' },
+      },
+      {
         path: '/kox_df/operation-analysis/author-ranking',
         component: () => import('../views/kox/KoxRankingView.vue'),
         meta: { title: '账号排行', fixedDimension: 'account' },

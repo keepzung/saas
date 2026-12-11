@@ -1,0 +1,342 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service';
+
+const BASE = 'https://partner.xiaohongshu.com';
+const UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+// 素材推送页状态枚举（partner 内容管理→素材推送）
+export const PUSH_STATUS_NAMES: Record<number, string> = {
+  1: '草稿',
+  2: '已推送',
+  3: '审核中',
+  4: '审核通过',
+  5: '审核拒绝',
+  6: '发布成功',
+  7: '发布失败',
+  8: '定时待发布',
+};
+
+export class PartnerPushCookieExpiredError extends Error {
+  constructor() {
+    super('素材推送拉取源登录态已失效，请更新 PartnerPushConfig.cookie');
+    this.name = 'PartnerPushCookieExpiredError';
+  }
+}
+
+interface RawRow {
+  [key: string]: unknown;
+}
+
+/**
+ * AI 笔记推送监测（特斯拉 brand6）：
+ * partner 内容管理→素材推送 的素材行按创建账号隔离，须用 PartnerPushConfig
+ * 持有的登录态（能看见目标创建人如「李璐」的素材）拉取 note/page，
+ * 落库 PartnerPushNote；noteId 有值 = 已发布，可 join KoxNote 取发布表现。
+ */
+@Injectable()
+export class AiPushService {
+  private readonly logger = new Logger(AiPushService.name);
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  /** 调 partner /api/edith/note/page（带 401/登录态失效识别与一次重读重试） */
+  private async notePage(cookie: string, body: Record<string, unknown>): Promise<{ dataList: RawRow[]; total: number; aigcCount: number }> {
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}/api/edith/note/page`, {
+        method: 'POST',
+        headers: {
+          Cookie: cookie,
+          'Content-Type': 'application/json',
+          'User-Agent': UA,
+          Origin: BASE,
+          Referer: `${BASE}/partner/materia-manage`,
+        },
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      throw new Error(`素材推送网络错误: ${(error as Error).message}`);
+    }
+    const j = (await res.json().catch(() => ({}))) as {
+      code?: number;
+      success?: boolean;
+      msg?: string;
+      data?: { dataList?: RawRow[]; total?: number; aigcCount?: number };
+    };
+    // partner 会话全天抖动：902/903 登录过期按 cookie 失效处理（调用方决定是否重读重试）
+    if (res.status === 401 || res.status === 403 || j.code === 902 || j.code === 903 || /登[录出]|过期/.test(j.msg ?? '')) {
+      throw new PartnerPushCookieExpiredError();
+    }
+    if (j.code !== 0 && j.success !== true) {
+      throw new Error(`素材推送接口错误 code=${j.code} msg=${j.msg}（HTTP ${res.status}）`);
+    }
+    return {
+      dataList: j.data?.dataList ?? [],
+      total: j.data?.total ?? 0,
+      aigcCount: j.data?.aigcCount ?? 0,
+    };
+  }
+
+  // ── 字段归一化：平台行字段名未在真实数据上验证过（拉到数据前为空列表），
+  //    按 UI 列名推多个候选键，原始行整体存 rawJson 以便后续无损重摊 ──
+  private static pick(row: RawRow, keys: string[]): unknown {
+    for (const k of keys) {
+      const v = row[k];
+      if (v != null && v !== '') return v;
+    }
+    return undefined;
+  }
+
+  private static asString(row: RawRow, keys: string[]): string | undefined {
+    const v = AiPushService.pick(row, keys);
+    return v == null ? undefined : String(v);
+  }
+
+  private static asInt(row: RawRow, keys: string[]): number | undefined {
+    const v = AiPushService.pick(row, keys);
+    const n = Number(v);
+    return v == null || Number.isNaN(n) ? undefined : n;
+  }
+
+  private static asDate(row: RawRow, keys: string[]): Date | undefined {
+    const v = AiPushService.pick(row, keys);
+    if (v == null) return undefined;
+    const n = Number(v);
+    const d = n > 1e12 ? new Date(n) : n > 1e9 ? new Date(n * 1000) : new Date(String(v));
+    return Number.isNaN(d.getTime()) ? undefined : d;
+  }
+
+  private normalize(brandId: number, row: RawRow) {
+    const materialId =
+      AiPushService.asString(row, ['materialId', 'agentMaterialId', 'id', 'proxyMaterialId']) ?? '';
+    return {
+      brandId,
+      materialId,
+      uploadBatchId: AiPushService.asString(row, ['uploadBatchId', 'batchId', 'uploadBatchNO']),
+      title: AiPushService.asString(row, ['title', 'noteTitle', 'materialTitle']),
+      noteId: AiPushService.asString(row, ['noteId', 'noteMaterialId', 'materialNoteId']),
+      coverUrl: AiPushService.asString(row, ['coverUrl', 'cover', 'coverImage', 'firstImage']),
+      contentType: AiPushService.asString(row, ['contentType', 'materialContentType', 'contentForm']),
+      productionType: AiPushService.asInt(row, ['productionType', 'materialProductionType']),
+      pushStatus: AiPushService.asInt(row, ['pushStatus', 'status']),
+      kosUserId: AiPushService.asString(row, ['kosUserId', 'kosAccountId', 'kosUserIds']),
+      kosUserName: AiPushService.asString(row, ['kosUserName', 'kosAccountName', 'kosUserNames']),
+      pushAccountId: AiPushService.asString(row, ['pushAccountId', 'sellerAccountId', 'accountId']),
+      pushAccountName: AiPushService.asString(row, ['pushAccountName', 'accountName', 'sellerAccountName']),
+      customerName: AiPushService.asString(row, ['customerName', 'customerUserName']),
+      promotionIdentity: AiPushService.asString(row, ['promotionIdentity', 'userType', 'spreadIdentity']),
+      preReviewStatus: AiPushService.asString(row, ['preReviewStatus', 'preAuditStatus']),
+      scheduledTime: AiPushService.asDate(row, ['scheduledTime', 'timingPublishTime']),
+      publishTime: AiPushService.asDate(row, ['publishTime', 'publishDate', 'notePublishTime']),
+      creatorName: AiPushService.asString(row, ['creatorName', 'createUser', 'creator']),
+      lastOperatorName: AiPushService.asString(row, ['lastOperatorName', 'lastUpdateUser']),
+      lastOperateAt: AiPushService.asDate(row, ['lastOperateAt', 'lastOperateTime', 'updateTime', 'lastUpdateTime']),
+      rawJson: row as object,
+    };
+  }
+
+  /** 拉取并落库推送素材（只落 config.creatorName 指定创建人的素材；未配置则全量） */
+  async sync(brandId = 6): Promise<{ pulled: number; upserted: number; total: number }> {
+    const config = await this.prisma.partnerPushConfig.findUnique({ where: { brandId } });
+    if (!config || !config.active || !config.cookie) {
+      throw new Error('未配置 PartnerPushConfig（素材推送拉取源 cookie），请先配置再同步');
+    }
+    const statuses = ['1', '2', '3', '4', '5', '6', '7', '8'];
+    const base: Record<string, unknown> = { pushStatus: statuses, pageIndex: 1, pageSize: 100 };
+    if (config.creatorName) base.creatorName = config.creatorName;
+
+    const run = async () => {
+      const first = await this.notePage(config.cookie, base);
+      const pages = Math.min(20, Math.ceil(first.total / 100) || 1);
+      const rows = [...first.dataList];
+      for (let p = 2; p <= pages; p++) {
+        const r = await this.notePage(config.cookie, { ...base, pageIndex: p });
+        rows.push(...r.dataList);
+      }
+      return { rows, total: first.total };
+    };
+
+    let rows: RawRow[];
+    let total: number;
+    try {
+      ({ rows, total } = await run());
+    } catch (e) {
+      if (!(e instanceof PartnerPushCookieExpiredError)) throw e;
+      // 会话抖动重试：60s TTL 的注册表不适用（独立配置表），直接重读一次再试
+      const fresh = await this.prisma.partnerPushConfig.findUnique({ where: { brandId } });
+      if (!fresh?.cookie || fresh.cookie === config.cookie) throw e;
+      const retry = await this.notePage(fresh.cookie, base).then(async (first) => {
+        const pages = Math.min(20, Math.ceil(first.total / 100) || 1);
+        const rs = [...first.dataList];
+        for (let p = 2; p <= pages; p++) {
+          const r = await this.notePage(fresh.cookie, { ...base, pageIndex: p });
+          rs.push(...r.dataList);
+        }
+        return { rows: rs, total: first.total };
+      });
+      ({ rows, total } = retry);
+    }
+
+    let upserted = 0;
+    for (const raw of rows) {
+      const n = this.normalize(brandId, raw);
+      if (!n.materialId) continue; // 无唯一标识的行跳过（rawJson 已整体落库无损失的前提）
+      await this.prisma.partnerPushNote.upsert({
+        where: { brandId_materialId: { brandId, materialId: n.materialId } },
+        create: n,
+        update: n,
+      });
+      upserted += 1;
+    }
+    await this.prisma.partnerPushConfig.update({
+      where: { brandId },
+      data: { lastSyncAt: new Date(), lastError: null },
+    });
+    this.logger.log(`brand${brandId} 素材推送同步: 平台total=${total} 拉取=${rows.length} 落库=${upserted}`);
+    return { pulled: rows.length, upserted, total };
+  }
+
+  /** 热门内容/笔记列表打「AI笔记」标记用的 noteId 集合 */
+  async aiNoteIdSet(brandId: number): Promise<Set<string>> {
+    const rows = await this.prisma.partnerPushNote.findMany({
+      where: { brandId, noteId: { not: null } },
+      select: { noteId: true },
+    });
+    return new Set(rows.map((r) => r.noteId!).filter(Boolean));
+  }
+
+  /** AI 笔记分析页数据：汇总 + 账号清单 + 笔记明细（join KoxNote 发布表现） */
+  async overview(brandId = 6, start?: string, end?: string) {
+    const [pushRows, kosAccounts, config] = await Promise.all([
+      this.prisma.partnerPushNote.findMany({ where: { brandId }, orderBy: { updatedAt: 'desc' } }),
+      this.prisma.kosAccount.findMany({
+        where: { brandId },
+        select: { nickname: true, regionName: true, accountTag: true },
+      }),
+      this.prisma.partnerPushConfig.findUnique({ where: { brandId } }),
+    ]);
+
+    const startTime = start ? new Date(`${start}T00:00:00+08:00`) : undefined;
+    const endTime = end ? new Date(`${end}T23:59:59+08:00`) : undefined;
+    // 无发布时间的行视为区间内（不因缺时间被漏掉）
+    const inRange = (d?: Date | null): boolean => {
+      if (!d) return true;
+      if (startTime && d < startTime) return false;
+      if (endTime && d > endTime) return false;
+      return true;
+    };
+
+    const published = pushRows.filter((r) => r.noteId);
+    const unpublished = pushRows.filter((r) => !r.noteId);
+
+    // join KoxNote 发布表现（noteId 一一对应；KoxNote 指标为累计口径）
+    const koxMap = new Map(
+      (
+        await this.prisma.koxNote.findMany({
+          where: { brandId, noteId: { in: published.map((r) => r.noteId!) } },
+          select: {
+            noteId: true,
+            exposure: true,
+            views: true,
+            likes: true,
+            collects: true,
+            comments: true,
+            shares: true,
+            followCount: true,
+            coverUrl: true,
+            noteUrl: true,
+            publishTime: true,
+            authorName: true,
+          },
+        })
+      ).map((k) => [k.noteId, k]),
+    );
+
+    const sum = (sel: (k: NonNullable<ReturnType<typeof koxMap.get>>) => number) => {
+      let t = 0;
+      for (const r of published) {
+        const k = koxMap.get(r.noteId!);
+        if (k && inRange(k.publishTime)) t += sel(k);
+      }
+      return t;
+    };
+
+    const summary = {
+      pushedTotal: pushRows.length,
+      publishedCount: published.length,
+      unpublishedCount: unpublished.length,
+      aigcCount: pushRows.filter((r) => r.productionType === 2).length,
+      statusDist: Object.entries(
+        published.concat(unpublished).reduce<Record<string, number>>((acc, r) => {
+          const name = PUSH_STATUS_NAMES[r.pushStatus ?? 0] ?? `状态${r.pushStatus ?? '?'}`;
+          acc[name] = (acc[name] ?? 0) + 1;
+          return acc;
+        }, {}),
+      ).map(([name, count]) => ({ name, count })),
+      lastSyncAt: config?.lastSyncAt ?? null,
+      totals: {
+        exposure: sum((k) => k.exposure ?? 0),
+        views: sum((k) => k.views ?? 0),
+        likes: sum((k) => k.likes ?? 0),
+        comments: sum((k) => k.comments ?? 0),
+        shares: sum((k) => k.shares ?? 0),
+        collects: sum((k) => k.collects ?? 0),
+        follow: sum((k) => k.followCount ?? 0),
+      },
+    };
+
+    // 账号清单：按 KOS 账号聚合（region 取 KosAccount 匹配昵称）
+    const regionByNick = new Map(kosAccounts.map((a) => [a.nickname, a.regionName ?? '']));
+    const accountAgg = new Map<string, { name: string; pushed: number; published: number; region: string }>();
+    for (const r of pushRows) {
+      const name = r.kosUserName?.split(',')[0]?.trim() || r.pushAccountName || '未分配';
+      const key = r.kosUserId || name;
+      const cur = accountAgg.get(key) ?? { name, pushed: 0, published: 0, region: regionByNick.get(name) ?? '' };
+      cur.pushed += 1;
+      if (r.noteId) cur.published += 1;
+      accountAgg.set(key, cur);
+    }
+    const accounts = [...accountAgg.values()].sort((a, b) => b.published - a.published || b.pushed - a.pushed);
+
+    const notes = published
+      .map((r) => {
+        const k = koxMap.get(r.noteId!) ?? null;
+        return {
+          materialId: r.materialId,
+          title: r.title,
+          noteId: r.noteId,
+          coverUrl: k?.coverUrl ?? r.coverUrl ?? null,
+          noteUrl: k?.noteUrl ?? null,
+          kosUserName: r.kosUserName,
+          pushStatus: r.pushStatus,
+          statusName: PUSH_STATUS_NAMES[r.pushStatus ?? 0] ?? `状态${r.pushStatus ?? '?'}`,
+          publishTime: (k?.publishTime ?? r.publishTime)?.toISOString() ?? null,
+          metrics: k
+            ? {
+                exposure: k.exposure ?? 0,
+                views: k.views ?? 0,
+                likes: k.likes ?? 0,
+                comments: k.comments ?? 0,
+                shares: k.shares ?? 0,
+                collects: k.collects ?? 0,
+                follow: k.followCount ?? 0,
+              }
+            : null,
+        };
+      })
+      .filter((n) => inRange(n.publishTime ? new Date(n.publishTime) : null))
+      .sort((a, b) => (b.publishTime ?? '').localeCompare(a.publishTime ?? ''));
+
+    const unpublishedList = unpublished.map((r) => ({
+      materialId: r.materialId,
+      title: r.title,
+      kosUserName: r.kosUserName,
+      pushStatus: r.pushStatus,
+      statusName: PUSH_STATUS_NAMES[r.pushStatus ?? 0] ?? `状态${r.pushStatus ?? '?'}`,
+      updatedAt: r.updatedAt.toISOString(),
+    }));
+
+    return { summary, accounts, notes, unpublishedList, configured: !!config?.cookie };
+  }
+}
