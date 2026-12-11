@@ -10,7 +10,8 @@ LOG=/opt/saas/logs/ai-push-sync.log
 mkdir -p /opt/saas/logs
 echo "===== $(date '+%F %T') ai-push sync start =====" >> "$LOG"
 flock -xn "$LOCK" -c '
-  SECRET=$(tr "\0" "\n" < /proc/$(pgrep -f "dist/main" | head -1)/environ | grep "^JWT_SECRET=" | head -1 | cut -d= -f2-)
+  # /proc environ 仅 root 可读；deploy 用户从 backend/.env 取（与 trigger-sync.cjs 同源）
+  SECRET=$(grep "^JWT_SECRET=" /opt/saas/backend/.env | head -1 | cut -d= -f2- | tr -d "\"'"'"'")
   if [ -z "$SECRET" ]; then echo "no JWT_SECRET found" >> '"$LOG"'; exit 1; fi
   cd /opt/saas/backend
   TOKEN=$(/usr/local/bin/node -e "const jwt=require(\"jsonwebtoken\");console.log(jwt.sign({sub:1},process.argv[1],{expiresIn:\"10m\"}))" "$SECRET")
