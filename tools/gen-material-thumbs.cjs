@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 存量素材缩略图批量生成：遍历 backend/uploads/**/*.{jpg,jpeg,png,webp}，
+ * 存量素材缩略图批量生成：遍历 backend/uploads 下所有 jpg/jpeg/png/webp，
  * 为缺失的生成 xxx_thumb.webp（宽480 q78，与上传接口 writeThumb 同规格）。
  * 幂等可重跑；并发 4 适配 2 核小机。
  *
