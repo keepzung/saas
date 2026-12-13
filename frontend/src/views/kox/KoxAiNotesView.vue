@@ -15,6 +15,7 @@
         :placeholder="['开始日期', '结束日期']"
         @change="onDateChange"
       />
+      <a-button size="small" type="primary" :loading="loading" @click="reload">搜索</a-button>
       <a-select
         v-model:value="topicFilter"
         size="small"
@@ -356,8 +357,8 @@ function onQuickChange() {
 }
 
 function onDateChange() {
-  quick.value = dateRange.value?.length === 2 && dateRange.value[0] ? null : '30'; // 清空回退近30天
-  reload();
+  // 只更新选择，点「搜索」才发请求；选了日期取消快捷选中，清空回退近30天
+  quick.value = dateRange.value?.length === 2 && dateRange.value[0] ? null : '30';
 }
 
 async function onSync() {
