@@ -3,7 +3,7 @@
     <div class="geo-wrap">
       <header class="geo-banner">
         <div>
-          <h1>创源无限 · GEO 报价计算器</h1>
+          <h1>GEO 报价计算器</h1>
           <p>
             标准公式：（关键词年费 × 综合难度系数 × 词级系数 ×
             数量）+ 方案规划费 + 运营分摊 + 系统算力均摊 + 媒体预算包 →
@@ -412,7 +412,7 @@ const quickRows = computed(() =>
 // ===== 复制 / 打印 =====
 function copyQuote() {
   const L = [];
-  L.push('创源无限 · GEO 优化服务报价单');
+  L.push('GEO 优化服务报价单');
   L.push(
     `客户：${state.cust || '—'}　网站：${state.site || '—'}　市场：${state.market || '—'}　周期：${months.value} 个月`,
   );
