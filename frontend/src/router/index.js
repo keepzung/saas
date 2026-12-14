@@ -422,6 +422,11 @@ const routes = [
         component: () => import('../views/hotspot/KolMatchView.vue'),
         meta: { title: '达人匹配' },
       },
+      {
+        path: '/geo/quote',
+        component: () => import('../views/geo/GeoQuoteView.vue'),
+        meta: { title: '报价计算器' },
+      },
     ],
   },
   {
