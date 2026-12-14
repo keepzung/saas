@@ -16,6 +16,9 @@
     <div class="tl-body">
       <div class="tl-head">
         <span class="tl-title">任务列表</span>
+        <a-button v-if="!isEmployee" size="small" :loading="exporting" @click="exportAll">
+          <DownloadOutlined /> 一键导出
+        </a-button>
         <a-radio-group v-model:value="viewMode" size="small" button-style="solid">
           <a-radio-button value="card">卡片</a-radio-button>
           <a-radio-button value="list">列表</a-radio-button>
@@ -112,7 +115,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { message, Modal } from 'ant-design-vue';
-import { ReloadOutlined } from '@ant-design/icons-vue';
+import { ReloadOutlined, DownloadOutlined } from '@ant-design/icons-vue';
 import PageWrapper from '../../components/PageWrapper.vue';
 import FilterTopbar from '../../components/FilterTopbar.vue';
 import { useAuthStore } from '../../stores/auth';
@@ -216,9 +219,14 @@ const voidTask = (t) => {
   });
 };
 
-const exportTask = async (t) => {
-  const detail = await getContentTaskDetail(t.id, { brandId: brandId.value });
-  const rows = (detail?.accounts ?? []).map((a, i) => ({
+// 单任务 → 双 sheet（每行标注所属任务与任务时间）
+const fmtDateTime = (s) => (s ? new Date(s).toLocaleString('zh-CN', { hour12: false }) : '');
+const taskWindow = (d) => `${fmtDate(d?.start_time)} 至 ${fmtDate(d?.end_time)}`;
+
+const taskSheets = (d) => {
+  const accRows = (d?.accounts ?? []).map((a, i) => ({
+    任务名称: d?.name ?? '',
+    任务时间: taskWindow(d),
     序号: i + 1,
     账号昵称: a.nickname,
     账号UID: a.uid ?? '',
@@ -229,8 +237,77 @@ const exportTask = async (t) => {
     任务期笔记数: a.note_count,
     是否完成: a.finished ? '完成' : '未完成',
   }));
-  exportExcel([{ name: '账号进度', rows }], `任务-${t.name}`);
-  message.success('已导出');
+  const noteRows = (d?.accounts ?? []).flatMap((a) =>
+    (a.notes ?? []).map((n) => ({
+      任务名称: d?.name ?? '',
+      任务时间: taskWindow(d),
+      账号昵称: a.nickname,
+      账号UID: a.uid ?? '',
+      笔记标题: n.title,
+      笔记UID: n.note_id,
+      发布时间: fmtDateTime(n.publish_time),
+      曝光: n.exposure ?? 0,
+      阅读: n.views ?? 0,
+      点赞: n.likes ?? 0,
+      评论: n.comments ?? 0,
+      收藏: n.collects ?? 0,
+      分享: n.shares ?? 0,
+      笔记链接: n.note_url ?? '',
+    })),
+  );
+  const sheets = [{ name: '账号清单', rows: accRows }];
+  if (noteRows.length) sheets.push({ name: '笔记明细', rows: noteRows });
+  return { sheets, accCount: accRows.length, noteCount: noteRows.length };
+};
+
+const exportTask = async (t) => {
+  const detail = await getContentTaskDetail(t.id, { brandId: brandId.value });
+  const { sheets, accCount, noteCount } = taskSheets(detail);
+  exportExcel(sheets, `任务-${t.name}`);
+  message.success(`已导出：账号 ${accCount} 条、笔记 ${noteCount} 条`);
+};
+
+// 页面级一键导出：当前筛选下的全部任务汇总（账号清单 + 笔记明细，逐任务标注）
+const exporting = ref(false);
+const exportAll = async () => {
+  exporting.value = true;
+  try {
+    // 逐页拉全当前筛选的任务（与 load 同参数）
+    const tasks = [];
+    for (let p = 1; ; p++) {
+      const res = await getContentTasks({
+        brandId: brandId.value,
+        page: p,
+        page_size: pageSize.value,
+        keyword: keyword.value || undefined,
+        status: statusFilter.value === 'voided' ? 'voided' : undefined,
+        hideVoided: statusFilter.value === 'voided' || !hideVoided.value ? '0' : '1',
+      });
+      const rows = res?.list ?? [];
+      tasks.push(...rows);
+      if (tasks.length >= (res?.total ?? 0) || !rows.length) break;
+    }
+    let accRows = [];
+    let noteRows = [];
+    for (const t of tasks) {
+      const detail = await getContentTaskDetail(t.id, { brandId: brandId.value });
+      const { sheets } = taskSheets(detail);
+      accRows = accRows.concat(sheets[0].rows);
+      if (sheets[1]) noteRows = noteRows.concat(sheets[1].rows);
+    }
+    if (!tasks.length) {
+      message.warning('当前筛选下没有可导出的任务');
+      return;
+    }
+    const sheets = [{ name: '账号清单', rows: accRows }];
+    if (noteRows.length) sheets.push({ name: '笔记明细', rows: noteRows });
+    exportExcel(sheets, `内容创作任务汇总-${new Date().toLocaleDateString('zh-CN').replaceAll('/', '-')}`);
+    message.success(`已导出 ${tasks.length} 个任务：账号 ${accRows.length} 条、笔记 ${noteRows.length} 条`);
+  } catch (e) {
+    message.error(e?.message || '导出失败');
+  } finally {
+    exporting.value = false;
+  }
 };
 
 onMounted(load);

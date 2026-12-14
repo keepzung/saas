@@ -110,10 +110,15 @@ const statusLabel = (s) => ({ active: '进行中', expired: '已截止', voided:
 const platformLabel = (p) => ({ xhs: '小红书', douyin: '抖音' }[p] ?? p);
 const fmt = (s) => (s ? new Date(s).toLocaleDateString('zh-CN').replaceAll('/', '-') : '-');
 
-// 一键导出：Sheet1 账号清单（含任务期笔记数），Sheet2 任务期单条笔记明细
+// 一键导出：Sheet1 账号清单，Sheet2 任务期单条笔记明细（每行标注所属任务与任务时间）
+const fmtDateTime = (s) => (s ? new Date(s).toLocaleString('zh-CN', { hour12: false }) : '');
+const taskWindow = () => `${fmt(task.value?.start_time)} 至 ${fmt(task.value?.end_time)}`;
+
 const exportRows = () => {
   const accs = task.value?.accounts ?? [];
   const accRows = accs.map((a, i) => ({
+    任务名称: task.value?.name ?? '',
+    任务时间: taskWindow(),
     序号: i + 1,
     账号昵称: a.nickname,
     账号UID: a.uid ?? '',
@@ -126,11 +131,13 @@ const exportRows = () => {
   }));
   const noteRows = accs.flatMap((a) =>
     (a.notes ?? []).map((n) => ({
+      任务名称: task.value?.name ?? '',
+      任务时间: taskWindow(),
       账号昵称: a.nickname,
       账号UID: a.uid ?? '',
       笔记标题: n.title,
       笔记UID: n.note_id,
-      发布时间: n.publish_time ? new Date(n.publish_time).toLocaleString('zh-CN', { hour12: false }) : '',
+      发布时间: fmtDateTime(n.publish_time),
       曝光: n.exposure ?? 0,
       阅读: n.views ?? 0,
       点赞: n.likes ?? 0,
