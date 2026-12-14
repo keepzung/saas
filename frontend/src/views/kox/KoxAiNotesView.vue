@@ -576,7 +576,12 @@ onMounted(reload);
 .muted { color: #94a3b8; font-weight: 400; margin-left: 6px; }
 
 .account-list {
-  margin-bottom: 18px;
+  margin-bottom: 4px;
+}
+
+/* 收紧分页器自身的高度留白（antd 默认上下 16px 偏大） */
+.account-list :deep(.ant-pagination) {
+  margin: 4px 0 0;
 }
 
 .account-list :deep(tbody tr) {
