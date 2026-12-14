@@ -455,9 +455,10 @@ router.beforeEach(async (to) => {
   if ((to.path === '/login' || to.path === '/m/login') && auth.isLoggedIn) {
     return to.path.startsWith('/m/') ? { path: '/m/kox-task/task-list' } : { path: '/welcome' };
   }
-  // GEO 报价计算器为管理员（ADMIN）专属：非 ADMIN 一律不可达。
-  // 刷新直达时 store 尚未加载用户信息，须先等 initWorkspace 完成再判角色，
-  // 否则 auth.user 为空会把管理员也误拦
+  // GEO 报价计算器：默认仅 ADMIN 可见，admin 可在「用户管理-分配权限」按人授权；
+  // ADMIN 直放，其他用户须 moduleTree 含该路径才可达（未授权=拦截，含刷新直达）。
+  // 刷新直达时 store 尚未加载用户信息，须先等 initWorkspace 完成再判，
+  // 否则 auth.user 为空会把已授权用户也误拦
   if (to.path.startsWith('/geo/')) {
     if (auth.isLoggedIn && !auth.initialized) {
       try {
@@ -466,7 +467,11 @@ router.beforeEach(async (to) => {
         /* 鉴权失败由拦截器跳登录页 */
       }
     }
-    if (auth.user?.role !== 'ADMIN') {
+    const geoInTree = (nodes) =>
+      (nodes ?? []).some(
+        (n) => n.path === to.path || (n.children?.length && geoInTree(n.children)),
+      );
+    if (auth.user?.role !== 'ADMIN' && !geoInTree(auth.moduleTree)) {
       return { path: '/welcome' };
     }
   }
