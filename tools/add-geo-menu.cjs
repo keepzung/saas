@@ -19,6 +19,16 @@ const psql = (sql) =>
     .toString()
     .trim();
 
+// 新版 psql 对 INSERT ... RETURNING 会在 stdout 混入 "INSERT 0 1 (表名)" 命令标签，
+// 不能整体 Number()，逐行取纯数字行
+const idFrom = (out) => {
+  for (const line of out.split('\n')) {
+    const m = line.trim().match(/^(\d+)$/);
+    if (m) return Number(m[1]);
+  }
+  throw new Error(`未从 psql 输出解析到 id: ${JSON.stringify(out)}`);
+};
+
 const maxSort = (parentId) =>
   Number(
     psql(
@@ -39,8 +49,9 @@ const upsertNode = (node, parentId, type, extra) => {
       extra.values
     }) RETURNING id`,
   );
-  console.log(`已插入 ${type} id=${row} (${node.name})`);
-  return Number(row);
+  const id = idFrom(row);
+  console.log(`已插入 ${type} id=${id} (${node.name})`);
+  return id;
 };
 
 const main = () => {
