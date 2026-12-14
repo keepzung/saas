@@ -186,6 +186,13 @@
           <a-radio-button value="published">已发布</a-radio-button>
           <a-radio-button value="unpublished">未发布</a-radio-button>
         </a-radio-group>
+        <a-select
+          v-model:value="noteSort"
+          size="small"
+          style="width: 130px; margin-left: 8px"
+          :options="sortOptions"
+        />
+        <a-button size="small" style="margin-left: 8px" @click="onExport">下载</a-button>
       </div>
 
       <div v-if="noteTab === 'published'" class="wall">
@@ -243,6 +250,7 @@ import { computed, onMounted, ref } from 'vue';
 import { message } from 'ant-design-vue';
 import dayjs from 'dayjs';
 import PageWrapper from '../../components/PageWrapper.vue';
+import { exportExcel } from '../../utils/excel';
 import { getAiPushOverview, triggerAiPushSync } from '../../api/kox';
 import { useAuthStore } from '../../stores/auth';
 
@@ -257,6 +265,13 @@ const noteTab = ref('published');
 const dateRange = ref(null); // [start, end] YYYY-MM-DD（选定后覆盖快捷区间）
 const acctSearch = ref('');
 const acctRegion = ref(undefined);
+const noteSort = ref('default');
+const sortOptions = [
+  { label: '默认排序', value: 'default' },
+  { label: '曝光降序', value: 'exposure' },
+  { label: '阅读降序', value: 'reads' },
+  { label: '互动降序', value: 'interact' },
+];
 const data = ref({
   summary: emptySummary(),
   accounts: [],
@@ -289,7 +304,10 @@ const filteredNotes = computed(() => {
   let l = data.value.notes;
   if (accountFilter.value) l = l.filter((n) => n.kosUserName?.includes(accountFilter.value));
   if (topicFilter.value) l = l.filter((n) => (n.topicTags ?? []).includes(topicFilter.value));
-  return l;
+  // 排序：默认按发布时间倒序；曝光/阅读/互动降序（互动=赞+评+享+藏+关注，与汇总卡口径一致）
+  const interact = (m) => (m ? m.likes + m.comments + m.shares + m.collects + m.follow : 0);
+  const key = { exposure: (n) => n.metrics?.exposure ?? 0, reads: (n) => n.metrics?.views ?? 0, interact: (n) => interact(n.metrics) }[noteSort.value];
+  return key ? [...l].sort((a, b) => key(b) - key(a)) : l;
 });
 const filteredUnpublished = computed(() => {
   let l = data.value.unpublishedList;
@@ -419,6 +437,41 @@ async function onSync() {
 function openNote(n) {
   if (n.noteUrl) window.open(n.noteUrl, '_blank');
   else message.info('该笔记暂无链接');
+}
+
+// 下载：按当前 tab/筛选/排序导出 Excel
+function onExport() {
+  const m = noteTab.value === 'published';
+  const rows = m
+    ? filteredNotes.value.map((n) => ({
+        标题: n.title ?? '',
+        KOS账号: n.kosUserName ?? '',
+        笔记UID: n.noteId ?? '',
+        话题: (n.topicTags ?? []).join('、'),
+        人群: (n.audienceTags ?? []).join('、'),
+        发布时间: fmtTime(n.publishTime),
+        曝光: n.metrics?.exposure ?? 0,
+        阅读: n.metrics?.views ?? 0,
+        点赞: n.metrics?.likes ?? 0,
+        评论: n.metrics?.comments ?? 0,
+        收藏: n.metrics?.collects ?? 0,
+        分享: n.metrics?.shares ?? 0,
+        关注: n.metrics?.follow ?? 0,
+        笔记链接: n.noteUrl ?? '',
+      }))
+    : filteredUnpublished.value.map((n) => ({
+        标题: n.title ?? '',
+        KOS账号: n.kosUserName ?? '',
+        话题: (n.topicTags ?? []).join('、'),
+        人群: (n.audienceTags ?? []).join('、'),
+        状态: n.statusName ?? '',
+        更新时间: fmtTime(n.updatedAt),
+      }));
+  if (!rows.length) {
+    message.warning('当前筛选下没有可导出的数据');
+    return;
+  }
+  exportExcel([{ name: m ? '已发布笔记' : '未发布笔记', rows }], `AI笔记分析-${m ? '已发布' : '未发布'}-${dayjs().format('YYYYMMDD')}`);
 }
 
 onMounted(reload);
