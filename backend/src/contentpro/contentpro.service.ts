@@ -2181,13 +2181,54 @@ export class ContentproService {
     const accNotes = ids.length
       ? await this.prisma.koxNote.findMany({
           where: { accountId: { in: ids }, publishTime: { gte: t.startTime, lte: t.endTime } },
-          select: { accountId: true, title: true, topics: true },
+          select: {
+            accountId: true,
+            noteId: true,
+            title: true,
+            topics: true,
+            noteUrl: true,
+            publishTime: true,
+            exposure: true,
+            views: true,
+            likes: true,
+            comments: true,
+            shares: true,
+            collects: true,
+          },
         })
       : [];
     const noteMap = new Map<number, number>();
+    // 单条笔记明细（同一话题口径），供一键导出汇总
+    const noteDetailMap = new Map<number, {
+      note_id: string;
+      title: string;
+      note_url: string | null;
+      publish_time: Date | null;
+      exposure: number;
+      views: number;
+      likes: number;
+      comments: number;
+      shares: number;
+      collects: number;
+    }[]>();
     for (const n of accNotes) {
       if (!this.noteMatchesHashtags(n, hashtags)) continue;
       noteMap.set(n.accountId!, (noteMap.get(n.accountId!) ?? 0) + 1);
+      const list = noteDetailMap.get(n.accountId!) ?? [];
+      // 键风格与 accounts 同为 snake_case（手工构造的响应体）
+      list.push({
+        note_id: n.noteId,
+        title: n.title,
+        note_url: n.noteUrl,
+        publish_time: n.publishTime,
+        exposure: n.exposure,
+        views: n.views,
+        likes: n.likes,
+        comments: n.comments,
+        shares: n.shares,
+        collects: n.collects,
+      });
+      noteDetailMap.set(n.accountId!, list);
     }
     // 员工维度：完成口径= 其绑定矩阵号的发布笔记数（未绑定回退系统内提交草稿数）
     const userTargets = targets.filter((x) => x.userId && x.user);
@@ -2265,6 +2306,7 @@ export class ContentproService {
           store: x.account!.storeName,
           note_count: noteMap.get(x.account!.id) ?? 0,
           finished: (noteMap.get(x.account!.id) ?? 0) > 0,
+          notes: noteDetailMap.get(x.account!.id) ?? [],
         })),
       users: userTargets.map((x) => {
         const myKosId = boundMap.get(x.user!.id);

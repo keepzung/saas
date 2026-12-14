@@ -59,7 +59,7 @@
         <div class="acc-card">
           <div class="acc-head">
             <span class="acc-title">参与账号进度</span>
-            <a-button size="small" @click="exportRows"><DownloadOutlined /> 导出明细</a-button>
+            <a-button size="small" type="primary" @click="exportRows"><DownloadOutlined /> 一键导出</a-button>
           </div>
           <a-table
             :data-source="task?.accounts ?? []"
@@ -110,8 +110,10 @@ const statusLabel = (s) => ({ active: '进行中', expired: '已截止', voided:
 const platformLabel = (p) => ({ xhs: '小红书', douyin: '抖音' }[p] ?? p);
 const fmt = (s) => (s ? new Date(s).toLocaleDateString('zh-CN').replaceAll('/', '-') : '-');
 
+// 一键导出：Sheet1 账号清单（含任务期笔记数），Sheet2 任务期单条笔记明细
 const exportRows = () => {
-  const rows = (task.value?.accounts ?? []).map((a, i) => ({
+  const accs = task.value?.accounts ?? [];
+  const accRows = accs.map((a, i) => ({
     序号: i + 1,
     账号昵称: a.nickname,
     账号UID: a.uid ?? '',
@@ -122,8 +124,26 @@ const exportRows = () => {
     任务期笔记数: a.note_count,
     是否完成: a.finished ? '完成' : '未完成',
   }));
-  exportExcel([{ name: '账号进度', rows }], `任务-${task.value?.name ?? '详情'}`);
-  message.success('已导出');
+  const noteRows = accs.flatMap((a) =>
+    (a.notes ?? []).map((n) => ({
+      账号昵称: a.nickname,
+      账号UID: a.uid ?? '',
+      笔记标题: n.title,
+      笔记UID: n.note_id,
+      发布时间: n.publish_time ? new Date(n.publish_time).toLocaleString('zh-CN', { hour12: false }) : '',
+      曝光: n.exposure ?? 0,
+      阅读: n.views ?? 0,
+      点赞: n.likes ?? 0,
+      评论: n.comments ?? 0,
+      收藏: n.collects ?? 0,
+      分享: n.shares ?? 0,
+      笔记链接: n.note_url ?? '',
+    })),
+  );
+  const sheets = [{ name: '账号清单', rows: accRows }];
+  if (noteRows.length) sheets.push({ name: '笔记明细', rows: noteRows });
+  exportExcel(sheets, `任务-${task.value?.name ?? '详情'}`);
+  message.success(`已导出：账号 ${accRows.length} 条、笔记 ${noteRows.length} 条`);
 };
 
 onMounted(async () => {
