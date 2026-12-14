@@ -204,14 +204,95 @@ export class AiPushService {
           where: { brandId, creatorName: { not: config.creatorName } },
         })
       : null;
+    const tagged = await this.applyTopicRules(brandId);
+    const reconciled = await this.reconcileUids(brandId);
     await this.prisma.partnerPushConfig.update({
       where: { brandId },
       data: { lastSyncAt: new Date(), lastError: null },
     });
     this.logger.log(
-      `brand${brandId} 素材推送同步: 平台total=${total} 拉取=${rows.length} 落库=${upserted}${removed ? ` 清理=${removed.count}` : ''}`,
+      `brand${brandId} 素材推送同步: 平台total=${total} 拉取=${rows.length} 落库=${upserted}${removed ? ` 清理=${removed.count}` : ''}${tagged ? ` 底表打标=${tagged}` : ''}${reconciled.fixed ? ` UID核对修正=${reconciled.fixed}` : ''}`,
     );
     return { pulled: rows.length, upserted, total };
+  }
+
+  // 标题归一（去空白+小写），底表匹配与 UID 核对共用
+  private static normTitle(s?: string | null): string {
+    return (s ?? '').replace(/\s+/g, '').toLowerCase();
+  }
+
+  /** 底表自动打标：topicTags 为空的行按标题匹配 PartnerPushTopicRule，写入选题/人群标签 */
+  private async applyTopicRules(brandId: number): Promise<number> {
+    const rules = await this.prisma.partnerPushTopicRule.findMany({ where: { brandId } });
+    if (!rules.length) return 0;
+    const byExact = new Map(rules.map((r) => [r.title, r]));
+    const byNorm = new Map(rules.map((r) => [AiPushService.normTitle(r.title), r]));
+    const rows = await this.prisma.partnerPushNote.findMany({
+      where: { brandId, topicTags: { isEmpty: true } },
+      select: { id: true, title: true },
+    });
+    let tagged = 0;
+    for (const row of rows) {
+      const t = row.title ?? '';
+      const rule = byExact.get(t) ?? byNorm.get(AiPushService.normTitle(t));
+      if (!rule) continue;
+      await this.prisma.partnerPushNote.update({
+        where: { id: row.id },
+        data: {
+          topicTags: [rule.topic],
+          ...(rule.audience ? { audienceTags: [rule.audience] } : {}),
+        },
+      });
+      tagged += 1;
+    }
+    return tagged;
+  }
+
+  /** UID 核对：KOS 删掉笔记自行重发会产生两个 UID，partner 平台行仍挂旧 UID（死链 404）。
+   *  按（KOS 账号, 归一化标题）在 KoxNote 找同标题笔记，取发布时间最新的一条为当前活笔记；
+   *  平台 UID 与之不同则改写（原平台 UID 留在 rawJson 可追溯）。无候选（重发改了标题/账号未监测）时保持平台 UID。 */
+  private async reconcileUids(brandId: number): Promise<{ checked: number; fixed: number }> {
+    const rows = await this.prisma.partnerPushNote.findMany({
+      where: { brandId, noteId: { not: null } },
+      select: { id: true, materialId: true, noteId: true, title: true, kosUserId: true },
+    });
+    if (!rows.length) return { checked: 0, fixed: 0 };
+    const kosIds = [...new Set(rows.map((r) => r.kosUserId).filter(Boolean))] as string[];
+    const notes = await this.prisma.koxNote.findMany({
+      where: { brandId, account: { authorId: { in: kosIds } } },
+      select: {
+        noteId: true,
+        title: true,
+        publishTime: true,
+        account: { select: { authorId: true } },
+      },
+    });
+    // (authorId, normTitle) → 按 publishTime 升序的候选列表
+    const groups = new Map<string, { noteId: string; at: number }[]>();
+    for (const k of notes) {
+      const key = `${k.account?.authorId ?? ''}|${AiPushService.normTitle(k.title)}`;
+      const g = groups.get(key) ?? [];
+      g.push({ noteId: k.noteId, at: k.publishTime?.getTime() ?? 0 });
+      groups.set(key, g);
+    }
+    for (const g of groups.values()) g.sort((a, b) => a.at - b.at);
+
+    let fixed = 0;
+    for (const r of rows) {
+      const g = groups.get(`${r.kosUserId ?? ''}|${AiPushService.normTitle(r.title)}`);
+      if (!g?.length) continue;
+      const best = g[g.length - 1]; // 最新一条 = 当前活笔记
+      if (best.noteId === r.noteId) continue;
+      await this.prisma.partnerPushNote.update({
+        where: { id: r.id },
+        data: { noteId: best.noteId },
+      });
+      fixed += 1;
+      this.logger.log(
+        `UID核对修正 material=${r.materialId} "${(r.title ?? '').slice(0, 24)}" ${r.noteId} → ${best.noteId}`,
+      );
+    }
+    return { checked: rows.length, fixed };
   }
 
   /** 同步失败留痕（session-watch 据此告警；成功同步会清掉 lastError） */
@@ -237,7 +318,14 @@ export class AiPushService {
       this.prisma.partnerPushNote.findMany({ where: { brandId }, orderBy: { updatedAt: 'desc' } }),
       this.prisma.kosAccount.findMany({
         where: { brandId },
-        select: { nickname: true, regionName: true, accountTag: true },
+        select: {
+          authorId: true,
+          nickname: true,
+          regionName: true,
+          storeName: true,
+          accountTag: true,
+          operatorName: true,
+        },
       }),
       this.prisma.partnerPushConfig.findUnique({ where: { brandId } }),
     ]);
@@ -311,14 +399,19 @@ export class AiPushService {
       },
     };
 
-    // 账号清单：按 KOS 账号聚合（region 取 KosAccount 匹配昵称）；
-    // 每账号带最新一篇笔记封面（优先 KoxNote 本地封面，回退素材 noteImage CDN 图）
+    // 账号清单：按 KOS 账号聚合（partner kosUserId = KosAccount.authorId，240/240 实测全匹配）；
+    // 区域/门店/账号类型/KOS昵称 直接取账号底表，昵称匹配仅作无 kosUserId 行的回退
     const regionByNick = new Map(kosAccounts.map((a) => [a.nickname, a.regionName ?? '']));
+    const acctByAuthorId = new Map(kosAccounts.map((a) => [a.authorId, a]));
     interface AccountAgg {
       name: string;
+      uid: string;
       pushed: number;
       published: number;
       region: string;
+      store: string;
+      accountType: string;
+      operator: string;
       latestAt: string;
       latest: { title?: string; coverUrl?: string; noteUrl?: string } | null;
     }
@@ -326,7 +419,19 @@ export class AiPushService {
     for (const r of pushRows) {
       const name = r.kosUserName?.split(',')[0]?.trim() || r.pushAccountName || '未分配';
       const key = r.kosUserId || name;
-      const cur = accountAgg.get(key) ?? { name, pushed: 0, published: 0, region: regionByNick.get(name) ?? '', latestAt: '', latest: null };
+      const ka = r.kosUserId ? acctByAuthorId.get(r.kosUserId) : undefined;
+      const cur = accountAgg.get(key) ?? {
+        name,
+        uid: r.kosUserId ?? '',
+        pushed: 0,
+        published: 0,
+        region: ka?.regionName ?? regionByNick.get(name) ?? '',
+        store: ka?.storeName ?? '',
+        accountType: ka?.accountTag ?? '',
+        operator: ka?.operatorName ?? '',
+        latestAt: '',
+        latest: null,
+      };
       cur.pushed += 1;
       if (r.noteId) cur.published += 1;
       // updatedAt 倒序取最新素材行；发布过的行优先做封面来源（KoxNote 封面稳定）
@@ -349,7 +454,17 @@ export class AiPushService {
       accountAgg.set(key, cur);
     }
     const accounts = [...accountAgg.values()]
-      .map((a) => ({ name: a.name, pushed: a.pushed, published: a.published, region: a.region, latestNote: a.latest }))
+      .map((a) => ({
+        name: a.name,
+        uid: a.uid,
+        pushed: a.pushed,
+        published: a.published,
+        region: a.region,
+        store: a.store,
+        accountType: a.accountType,
+        operator: a.operator,
+        latestNote: a.latest,
+      }))
       .sort((a, b) => b.published - a.published || b.pushed - a.pushed);
 
     const notes = published

@@ -904,6 +904,22 @@ model PartnerPushNote {
   @@index([brandId, pushStatus])
 }
 
+// AI笔记选题底表（《AI笔记选题类型》Excel 导入：笔记标题 → 选题/人群映射）
+// sync 按 title 自动给 topicTags 为空的推送行打标；底表更新重跑导入脚本即可（幂等）
+model PartnerPushTopicRule {
+  id          Int      @id @default(autoincrement())
+  brandId     Int      @default(6)
+  title       String
+  topic       String
+  audience    String?
+  noteGoal    String?
+  contentForm String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([brandId, title])
+}
+
 model KoxCampaignProject {
   id            Int                         @id @default(autoincrement())
   name          String

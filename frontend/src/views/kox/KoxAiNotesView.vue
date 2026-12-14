@@ -136,25 +136,48 @@
           {{ accountFilter }}
         </a-tag>
       </div>
-      <div class="account-wall">
-        <div
-          v-for="(a, i) in visibleAccounts"
-          :key="a.name + i"
-          class="account-card"
-          :class="{ active: accountFilter === a.name }"
-          @click="accountFilter = accountFilter === a.name ? '' : a.name"
-        >
-          <div v-if="a.latestNote?.coverUrl" class="account-cover" :title="a.latestNote?.title || a.name">
-            <img :src="a.latestNote.coverUrl" loading="lazy" referrerpolicy="no-referrer" @error="a.latestNote.coverUrl = null" />
-          </div>
-          <div v-else class="avatar" :class="`c${i % 6}`">{{ a.name.slice(0, 1) }}</div>
-          <div class="account-info">
-            <div class="account-name" :title="a.name">{{ a.name }}</div>
-            <div class="account-sub">已发布 {{ a.published }} · 已推送 {{ a.pushed }}<template v-if="a.region"> · {{ a.region }}</template></div>
-          </div>
-        </div>
-        <a-empty v-if="!data.accounts.length && !loading" description="暂无账号数据" :image-style="{ height: '40px' }" style="grid-column: 1 / -1" />
-      </div>
+      <!-- 账号清单 list：点击行筛选下方笔记 -->
+      <a-table
+        class="account-list"
+        size="small"
+        :data-source="visibleAccounts"
+        :columns="accountColumns"
+        :pagination="{ pageSize: 20, showTotal: (t) => `共 ${t} 个账号` }"
+        :row-key="(r) => r.uid || r.name"
+        :custom-row="
+          (r) => ({
+            onClick: () => {
+              accountFilter = accountFilter === r.name ? '' : r.name;
+            },
+          })
+        "
+        :row-class-name="(r) => (accountFilter === r.name ? 'acct-row-active' : '')"
+      >
+        <template #bodyCell="{ column, record, index }">
+          <template v-if="column.key === 'name'">
+            <div class="acct-cell">
+              <img
+                v-if="record.latestNote?.coverUrl"
+                class="acct-cover"
+                :src="record.latestNote.coverUrl"
+                loading="lazy"
+                referrerpolicy="no-referrer"
+                :title="record.latestNote?.title || record.name"
+                @error="record.latestNote.coverUrl = null"
+              />
+              <span v-else class="avatar sm" :class="`c${index % 6}`">{{ (record.name || '?').slice(0, 1) }}</span>
+              <span class="acct-name" :title="record.name">{{ record.name }}</span>
+            </div>
+          </template>
+          <template v-else-if="column.key === 'accountType'">
+            <a-tag v-if="record.accountType" :color="typeColor(record.accountType)">{{ record.accountType }}</a-tag>
+            <span v-else class="muted">-</span>
+          </template>
+        </template>
+        <template #emptyText>
+          <a-empty description="暂无账号数据" :image-style="{ height: '40px' }" />
+        </template>
+      </a-table>
 
       <!-- 笔记内容 -->
       <div class="section-title">
@@ -289,6 +312,20 @@ const visibleAccounts = computed(() =>
       (!acctRegion.value || a.region === acctRegion.value),
   ),
 );
+
+// 账号清单 list 列（账号/区域/门店/KOS昵称/账号类型 + 已发布/已推送）
+const accountColumns = [
+  { title: '账号', key: 'name', ellipsis: true },
+  { title: '区域', dataIndex: 'region', key: 'region', width: 88, ellipsis: true, customRender: ({ text }) => text || '-' },
+  { title: '门店', dataIndex: 'store', key: 'store', width: 150, ellipsis: true, customRender: ({ text }) => text || '-' },
+  { title: 'KOS昵称', dataIndex: 'operator', key: 'operator', width: 100, ellipsis: true, customRender: ({ text }) => text || '-' },
+  { title: '账号类型', key: 'accountType', width: 100 },
+  { title: '已发布', dataIndex: 'published', key: 'published', width: 74, align: 'right', sorter: (a, b) => a.published - b.published },
+  { title: '已推送', dataIndex: 'pushed', key: 'pushed', width: 74, align: 'right', sorter: (a, b) => a.pushed - b.pushed },
+];
+
+const TYPE_COLORS = { 投喂KOS: 'purple', 投喂账号: 'purple', CE运营: 'blue', 全国账户: 'geekblue', 陪跑KOS: 'orange', 新增KOS: 'cyan' };
+const typeColor = (t) => TYPE_COLORS[t] || 'default';
 
 const unpublishedColumns = [
   { title: '标题', dataIndex: 'title', key: 'title', ellipsis: true },
@@ -485,27 +522,48 @@ onMounted(reload);
 
 .muted { color: #94a3b8; font-weight: 400; margin-left: 6px; }
 
-.account-wall {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 10px;
+.account-list {
   margin-bottom: 18px;
 }
 
-.account-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: #fff;
-  border: 1px solid #f1f5f9;
-  border-radius: 10px;
-  padding: 10px 12px;
+.account-list :deep(tbody tr) {
   cursor: pointer;
-  transition: border-color 0.15s, box-shadow 0.15s;
 }
 
-.account-card:hover { border-color: #93c5fd; }
-.account-card.active { border-color: #3b82f6; box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.15); }
+.account-list :deep(tr.acct-row-active td) {
+  background: #eff6ff;
+}
+
+.acct-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 行内封面缩略图（3:4 竖图，无封面回退文字头像） */
+.acct-cover {
+  width: 30px;
+  height: 40px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #f1f5f9;
+  flex: none;
+}
+
+.acct-name {
+  font-weight: 600;
+  color: #1e293b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.avatar.sm {
+  width: 28px;
+  height: 28px;
+  font-size: 13px;
+}
 
 .avatar {
   width: 36px;
@@ -520,42 +578,12 @@ onMounted(reload);
   flex: none;
 }
 
-/* 账号卡封面缩略图：该账号最新一篇笔记封面（3:4 竖图），无封面回退文字头像 */
-.account-cover {
-  width: 46px;
-  height: 60px;
-  border-radius: 8px;
-  overflow: hidden;
-  background: #f1f5f9;
-  flex: none;
-}
-
-.account-cover img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
 .avatar.c0 { background: #6366f1; }
 .avatar.c1 { background: #ec4899; }
 .avatar.c2 { background: #14b8a6; }
 .avatar.c3 { background: #f59e0b; }
 .avatar.c4 { background: #8b5cf6; }
 .avatar.c5 { background: #0ea5e9; }
-
-.account-info { min-width: 0; }
-
-.account-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: #1e293b;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.account-sub { font-size: 12px; color: #94a3b8; }
 
 .wall {
   display: grid;
