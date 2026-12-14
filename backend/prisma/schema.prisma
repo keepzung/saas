@@ -857,6 +857,8 @@ model PartnerPushConfig {
   cookie      String    @default("")
   email       String?
   creatorName String? // 只落该创建人的素材（如「李璐」）
+  // 不纳入 AI 笔记分析的 KOS 账号（authorId 名单，如全国账户；同步跳过+清理历史行）
+  excludeKosUserIds String[] @default([])
   active      Boolean   @default(true)
   lastSyncAt  DateTime?
   lastError   String?

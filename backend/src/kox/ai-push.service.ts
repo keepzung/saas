@@ -186,11 +186,14 @@ export class AiPushService {
     }
 
     let upserted = 0;
+    // 排除名单（如全国账户）：这些账号的推送不纳入 AI 笔记分析
+    const exclude = new Set(config.excludeKosUserIds ?? []);
     for (const raw of rows) {
       const n = this.normalize(brandId, raw);
       if (!n.materialId) continue; // 无唯一标识的行跳过
       // 接口的 creatorName 参数实测不生效（返回代理商全量素材），本地按目标创建人过滤
       if (config.creatorName && n.creatorName !== config.creatorName) continue;
+      if (n.kosUserId && exclude.has(n.kosUserId)) continue;
       await this.prisma.partnerPushNote.upsert({
         where: { brandId_materialId: { brandId, materialId: n.materialId } },
         create: n,
@@ -198,12 +201,20 @@ export class AiPushService {
       });
       upserted += 1;
     }
-    // 清理历史上误入的非目标创建人行（如曾未过滤全量落库）
+    // 清理历史上误入的非目标创建人行（如曾未过滤全量落库）+ 排除账号的历史行
     const removed = config.creatorName
       ? await this.prisma.partnerPushNote.deleteMany({
-          where: { brandId, creatorName: { not: config.creatorName } },
+          where: {
+            brandId,
+            OR: [
+              { creatorName: { not: config.creatorName } },
+              ...(exclude.size ? [{ kosUserId: { in: [...exclude] } }] : []),
+            ],
+          },
         })
-      : null;
+      : exclude.size
+        ? await this.prisma.partnerPushNote.deleteMany({ where: { brandId, kosUserId: { in: [...exclude] } } })
+        : null;
     const tagged = await this.applyTopicRules(brandId);
     const reconciled = await this.reconcileUids(brandId);
     await this.prisma.partnerPushConfig.update({
