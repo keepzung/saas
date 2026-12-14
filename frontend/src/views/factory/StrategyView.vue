@@ -104,7 +104,7 @@
           <a-textarea v-model:value="form.format_text" :rows="2" placeholder="如：300-600字，3段式，标题≤20字带数字" />
         </a-form-item>
         <a-form-item label="仿写范文（喂给 AI 的优质范例）">
-          <div class="sample-hint">AI 会学习范文的标题风格、段落结构、语气与行文节奏来写新文章，但不会照抄原文内容；最多保存 10 篇，生成时取前 3 篇生效</div>
+          <div class="sample-hint">AI 会学习范文的标题风格、段落结构、语气与行文节奏来写新文章，但不会照抄原文内容；最多保存 10 篇，生成时随机抽 3 篇、开头/主体/结尾分别参考不同范文并做随机变化，避免产出千篇一律。范文风格越多样，成稿越不容易同质化</div>
           <div v-for="(n, i) in form.sample_notes" :key="i" class="sample-block">
             <div class="sample-head">
               <a-input v-model:value="n.title" placeholder="范文标题（可留空）" style="width: 260px" />

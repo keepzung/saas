@@ -62,6 +62,29 @@ const STYLE_GUIDANCE: Record<string, string> = {
   kos: 'KOS 真人风格：门店销售第一人称口语化叙事，融入门店真实细节与个人表达习惯，像朋友圈/真实分享，不要官方腔。',
 };
 
+// 仿写防同质化：每篇随机抽取的变化项池（范文池小或范文彼此相似时，仍保证批量稿各有面貌）
+const OPENING_VARIANTS = [
+  '痛点提问式开头（抛出目标人群最纠结的问题）',
+  '真实场景代入式开头（一个具体生活画面切入）',
+  '客户对话引入式开头（最近被问到的一个真实问题）',
+  '结论先行式开头（先给判断，再展开理由）',
+  '盘点清单式开头（今天一次讲清 N 个点）',
+];
+const ENDING_VARIANTS = [
+  '提问互动式结尾（留一个问题引导评论）',
+  '权益钩子式结尾（点出当前可拿的权益引导私信）',
+  '到店邀请式结尾（给出行动指引）',
+  '避坑提醒式结尾（提醒一个容易踩的坑收束）',
+];
+const RHYTHM_VARIANTS = [
+  '短句条目为主，详略分明',
+  '段落叙述为主，少用列表',
+  '自问自答体（Q&A 推进）',
+  '对比式展开（新旧/方案/前后对比）',
+];
+
+const pick = <T>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
+
 const asArr = (v: unknown): string[] => {
   if (Array.isArray(v)) return v.map((x) => String(x)).filter(Boolean);
   if (typeof v === 'string' && v.trim()) return [v.trim()];
@@ -355,7 +378,8 @@ export class AiService {
     const sMode = String((strategy as { mode?: string } | null)?.mode ?? 'open');
     const sFormatText = String((strategy as { formatText?: string } | null)?.formatText ?? '').trim();
     // 仿写范文：只模仿结构/语气/节奏，注入时限量防撑爆 token（最多3篇、每篇900字）
-    const sSampleNotes = (Array.isArray((strategy as { sampleNotes?: unknown } | null)?.sampleNotes)
+    // 防同质化：不固定取前3篇——每次生成从范文池（最多10篇）随机抽3篇并打乱顺序，让不同批次参考不同范文组合
+    const sSamplePool = (Array.isArray((strategy as { sampleNotes?: unknown } | null)?.sampleNotes)
       ? ((strategy as { sampleNotes?: unknown }).sampleNotes as { title?: unknown; content?: unknown }[])
       : []
     )
@@ -363,9 +387,11 @@ export class AiService {
         title: String(n?.title ?? '').trim(),
         content: String(n?.content ?? '').trim(),
       }))
-      .filter((n) => n.content)
-      .slice(0, 3)
-      .map((n) => ({ ...n, content: n.content.slice(0, 900) }));
+      .filter((n) => n.content);
+    const sSampleNotes = this.shuffleTake(sSamplePool, 3).map((n) => ({
+      title: n.title,
+      content: n.content.slice(0, 900),
+    }));
     const sRequiredTags = asArr(strategy?.requiredTags as unknown);
     const sForbidden = String((strategy as { forbiddenText?: string } | null)?.forbiddenText ?? '').trim();
     const sTone = asArr(strategy?.tone as unknown);
@@ -519,9 +545,14 @@ export class AiService {
     if (ctx.tone.length) sys.push(`语气偏向：${ctx.tone.join('、')}。`);
     if (ctx.strategyMode === 'precise') sys.push('本策略为「精准写作」：约束强、随机性低，结构与表述严格按策略提示词执行。');
     else if (ctx.strategyMode === 'open') sys.push('本策略为「开放式写作」：随机性高，更像素人真人随手分享，避免过度工整。');
-    // 仿写任务：系统级再压一次优先级，防止通用写法（emoji列卖点/固定结尾）盖过范文结构
+    // 仿写任务：系统级再压一次优先级，防止通用写法（emoji列卖点/固定结尾）盖过范文结构；
+    // 多篇范文时强调跨篇混搭而非整篇复刻单篇（防同质化）
     if (ctx.sampleNotes?.length) {
-      sys.push('本篇是仿写任务：用户消息末尾的范文是最终格式标准——标题句式、分段结构、项目符号与行文习惯必须复刻范文；默认的通用写作建议与范文冲突时，一律以范文为准。');
+      sys.push(
+        ctx.sampleNotes.length >= 2
+          ? '本篇是仿写任务：用户消息末尾的多篇范文是最终格式标准，但必须按「本篇混搭指令」分别学习各篇的开头/主体/结尾手法并跨篇融合，严禁整篇复刻其中任何一篇；默认的通用写作建议与范文冲突时，一律以范文为准。'
+          : '本篇是仿写任务：用户消息末尾的范文是最终格式标准——标题句式、分段结构、项目符号与行文习惯必须复刻范文；默认的通用写作建议与范文冲突时，一律以范文为准。',
+      );
     }
 
     // 品牌话术规范（全局约束）
@@ -574,13 +605,32 @@ export class AiService {
       user.push(lines.join('\n'));
     }
     if (ctx.extra) user.push(`额外写作要求：${ctx.extra}`);
-    // 仿写范文放在 user 消息最末（末位权重最高），并声明格式最高优先级
+    // 仿写范文放在 user 消息最末（末位权重最高），并声明格式最高优先级；
+    // 防同质化：开头/主体/结尾随机指派跟不同范文学（跨篇混搭），并注入随机变化项
     if (ctx.sampleNotes?.length) {
+      const letters = ['A', 'B', 'C'];
       const blocks = ctx.sampleNotes
-        .map((n, i) => `范文${i + 1} 标题：${n.title || '（无标题）'}\n范文${i + 1} 正文：\n${n.content}`)
+        .map((n, i) => `范文${letters[i]} 标题：${n.title || '（无标题）'}\n范文${letters[i]} 正文：\n${n.content}`)
         .join('\n\n—————\n\n');
+      const n = ctx.sampleNotes.length;
+      // 每次生成随机指派各部分跟哪篇范文学；n≥2 时开头与主体必来自不同范文
+      const order = this.shuffleTake(Array.from({ length: n }, (_, i) => i), n);
+      const ref = (slot: number) => `范文${letters[order[slot % n]]}`;
+      const roleLines =
+        n >= 2
+          ? [
+              `- 标题句式与节奏：学${ref(0)}（不要用通用标题腔）`,
+              `- 开头引入手法：学${ref(1)}`,
+              `- 主体结构与行文节奏（分段方式/条目样式/详略安排）：学${ref(2)}`,
+              `- 结尾互动手法：学${ref(3)}`,
+            ]
+          : ['- 标题句式 / 开头引入 / 主体结构 / 结尾互动：均以范文A 为准'];
       user.push(
-        `【仿写范文——本篇的最终格式标准（优先级高于上文一切通用写作指引）】\n${blocks}\n\n仿写要求：\n1. 标题严格模仿范文标题的句式与节奏（如「标签 | 主题」式），不要用通用标题腔；\n2. 正文按范文的结构组织：它的分段方式、小标题/项目符号习惯（如 ▪️ 短条目）、开头引入方式、结尾互动方式都要复刻；但若范文开头包含「作为××销售/门店/小姐姐/车主」等身份自述句，必须跳过不模仿，直接从痛点或提问切入；\n3. 通用写法（emoji 罗列卖点、固定结尾话术等）仅在范文没有对应结构时才使用；\n4. 严禁照抄范文的句子、数字与具体事实——范文只给格式与语气，产品、卖点与知识点一律按上文本篇要求写。`,
+        `【仿写范文——本篇的格式与语气标准（优先级高于上文一切通用写作指引）】\n${blocks}\n\n【本篇混搭指令——每部分只学所指范文的「手法」，严禁整篇复刻任何一篇范文】\n${roleLines.join('\n')}\n仿写要求：\n1. 各部分只借鉴所指范文的写法（怎么起头/怎么分段/怎么收尾），本篇的产品、卖点与知识点一律按上文要求写；\n2. 严禁照抄任何范文的句子、数字与具体事实——范文只给格式与语气；\n3. 若所指范文开头包含「作为××销售/门店/小姐姐/车主」等身份自述句，跳过不模仿，直接从痛点或提问切入；\n4. 通用写法（emoji 罗列卖点、固定结尾话术等）仅在范文没有对应结构时才使用。`,
+      );
+      // 随机变化项：范文池彼此相似时仍有结构熵，避免批量稿千篇一律；与范文手法严重冲突时以范文为准
+      user.push(
+        `【本篇变化项（在范文语气范围内做自然变化，让本篇与同策略其他稿各有面貌；与所指范文手法严重冲突时以范文为准）】\n- 开头切入方式：${pick(OPENING_VARIANTS)}\n- 结尾收法：${pick(ENDING_VARIANTS)}\n- 条目呈现：${pick(RHYTHM_VARIANTS)}`,
       );
     }
 
