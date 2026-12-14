@@ -130,6 +130,8 @@ export class UserService {
       const children = byParent.get(parentId) ?? [];
       const result: unknown[] = [];
       for (const node of children) {
+        // GEO 报价计算器为管理员专属模块：非 ADMIN 用户整棵子树不可见（即便 moduleIds 被误授权）
+        if (!allowAll && node.key === 'm_geo') continue;
         if (node.type === 'feature') {
           if (!allowAll && !allowed.has(node.id)) continue;
           result.push({

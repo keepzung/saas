@@ -739,6 +739,8 @@ const moduleTreeData = computed(() => {
   const build = (nodes) => {
     const result = [];
     for (const n of nodes ?? []) {
+      // GEO 报价计算器为管理员专属模块，不出现在可分配权限树中
+      if (n.id === 'm_geo') continue;
       if (n.children) {
         const kids = build(n.children);
         if (kids.length) {

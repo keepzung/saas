@@ -440,7 +440,7 @@ const router = createRouter({
   routes,
 });
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const auth = useAuthStore();
   if (!to.meta.public && !auth.isLoggedIn) {
     // 手机端 H5 未登录 → H5 登录页（支持 ?co= 带参直达）
@@ -454,6 +454,21 @@ router.beforeEach((to) => {
   }
   if ((to.path === '/login' || to.path === '/m/login') && auth.isLoggedIn) {
     return to.path.startsWith('/m/') ? { path: '/m/kox-task/task-list' } : { path: '/welcome' };
+  }
+  // GEO 报价计算器为管理员（ADMIN）专属：非 ADMIN 一律不可达。
+  // 刷新直达时 store 尚未加载用户信息，须先等 initWorkspace 完成再判角色，
+  // 否则 auth.user 为空会把管理员也误拦
+  if (to.path.startsWith('/geo/')) {
+    if (auth.isLoggedIn && !auth.initialized) {
+      try {
+        await auth.initWorkspace();
+      } catch {
+        /* 鉴权失败由拦截器跳登录页 */
+      }
+    }
+    if (auth.user?.role !== 'ADMIN') {
+      return { path: '/welcome' };
+    }
   }
   if (
     to.path !== '/welcome' &&
