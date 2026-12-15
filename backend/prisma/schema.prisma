@@ -552,6 +552,8 @@ model KoxNote {
   collects      Int         @default(0)
   comments      Int         @default(0)
   shares        Int         @default(0)
+  // 互动总量累计（专业号内容表现 engageCnt 单日值累加；MCC 通道断后赞/藏/评无分项来源，总量为权威口径）
+  engageCnt     Int         @default(0)
   followCount   Int         @default(0)
   // 星火笔记明细分析·媒体级自然指标（自然曝光量/自然阅读量/竞价推广互动量）
   naturalExposure Int       @default(0)

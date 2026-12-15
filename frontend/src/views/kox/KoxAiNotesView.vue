@@ -64,12 +64,15 @@
         </div>
       </div>
 
-      <!-- 互动分解 -->
+      <!-- 互动分解：分项有值（MCC 时代老笔记）展示分项；无分项来源时展示互动总量（专业号口径） -->
       <div class="mini-row">
-        <span>点赞 {{ fmt(s.totals.likes) }}</span>
-        <span>评论 {{ fmt(s.totals.comments) }}</span>
-        <span>分享 {{ fmt(s.totals.shares) }}</span>
-        <span>收藏 {{ fmt(s.totals.collects) }}</span>
+        <template v-if="s.totals.likes || s.totals.comments || s.totals.shares || s.totals.collects">
+          <span>点赞 {{ fmt(s.totals.likes) }}</span>
+          <span>评论 {{ fmt(s.totals.comments) }}</span>
+          <span>分享 {{ fmt(s.totals.shares) }}</span>
+          <span>收藏 {{ fmt(s.totals.collects) }}</span>
+        </template>
+        <span v-else>互动 {{ fmt(interactionTotal) }}</span>
         <span>关注 {{ fmt(s.totals.follow) }}</span>
         <span v-if="s.lastSyncAt" class="sync-time">最近同步 {{ fmtTime(s.lastSyncAt) }}</span>
         <span v-if="s.statusDist.length" class="sync-time">
@@ -235,10 +238,13 @@
             <span v-for="t in n.audienceTags" :key="t" class="topic-tag audience" :title="t">{{ t }}</span>
           </div>
           <div v-if="n.metrics" class="metrics">
-            <span>♡ {{ fmt(n.metrics.likes) }}</span>
-            <span>💬 {{ fmt(n.metrics.comments) }}</span>
-            <span>⭐ {{ fmt(n.metrics.collects) }}</span>
-            <span>🔗 {{ fmt(n.metrics.shares) }}</span>
+            <template v-if="n.metrics.likes || n.metrics.comments || n.metrics.collects || n.metrics.shares">
+              <span>♡ {{ fmt(n.metrics.likes) }}</span>
+              <span>💬 {{ fmt(n.metrics.comments) }}</span>
+              <span>⭐ {{ fmt(n.metrics.collects) }}</span>
+              <span>🔗 {{ fmt(n.metrics.shares) }}</span>
+            </template>
+            <span v-else-if="n.metrics.engage">💬 互动 {{ fmt(n.metrics.engage) }}</span>
           </div>
           <div class="foot" v-if="n.metrics">
             曝光 {{ fmt(n.metrics.exposure) }} · 阅读 {{ fmt(n.metrics.views) }}<template v-if="n.metrics.follow"> · 关注 {{ fmt(n.metrics.follow) }}</template>
@@ -319,8 +325,9 @@ function emptySummary() {
 }
 
 const s = computed(() => ({ ...emptySummary(), ...data.value.summary }));
+// 互动总量口径：后端 totals.engage（优先专业号互动总量，无值回退赞+评+享+藏），加关注仅当无 engage 来源时
 const interactionTotal = computed(() =>
-  s.value.totals.likes + s.value.totals.comments + s.value.totals.shares + s.value.totals.collects + s.value.totals.follow,
+  s.value.totals.engage ?? s.value.totals.likes + s.value.totals.comments + s.value.totals.shares + s.value.totals.collects + s.value.totals.follow,
 );
 // CTR = 阅读 ÷ 曝光（全量已发布口径）
 const ctr = computed(() => {
@@ -333,8 +340,8 @@ const filteredNotes = computed(() => {
   let l = data.value.notes;
   if (accountFilter.value) l = l.filter((n) => n.kosUserName?.includes(accountFilter.value));
   if (topicFilter.value) l = l.filter((n) => (n.topicTags ?? []).includes(topicFilter.value));
-  // 排序：默认按发布时间倒序；曝光/阅读/互动降序（互动=赞+评+享+藏+关注，与汇总卡口径一致）
-  const interact = (m) => (m ? m.likes + m.comments + m.shares + m.collects + m.follow : 0);
+  // 排序：默认按发布时间倒序；曝光/阅读/互动降序（互动优先用专业号总量 engage，无值回退赞+评+享+藏+关注）
+  const interact = (m) => (m ? (m.engage ?? m.likes + m.comments + m.shares + m.collects + m.follow) : 0);
   const key = { exposure: (n) => n.metrics?.exposure ?? 0, reads: (n) => n.metrics?.views ?? 0, interact: (n) => interact(n.metrics) }[noteSort.value];
   return key ? [...l].sort((a, b) => key(b) - key(a)) : l;
 });
@@ -485,6 +492,7 @@ function onExport() {
         发布时间: fmtTime(n.publishTime),
         曝光: n.metrics?.exposure ?? 0,
         阅读: n.metrics?.views ?? 0,
+        互动: n.metrics?.engage ?? 0,
         点赞: n.metrics?.likes ?? 0,
         评论: n.metrics?.comments ?? 0,
         收藏: n.metrics?.collects ?? 0,

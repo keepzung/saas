@@ -429,6 +429,7 @@ export class AiPushService {
             collects: true,
             comments: true,
             shares: true,
+            engageCnt: true,
             followCount: true,
             coverUrl: true,
             noteUrl: true,
@@ -447,6 +448,10 @@ export class AiPushService {
       }
       return t;
     };
+
+    // 互动量口径：优先专业号互动总量 engageCnt（MCC 断后无赞/藏/评分项），无值回退旧分项之和（12-03 前 MCC 时代笔记）
+    const engageOf = (k?: { engageCnt?: number | null; likes?: number | null; comments?: number | null; shares?: number | null; collects?: number | null } | null) =>
+      k ? (k.engageCnt && k.engageCnt > 0 ? k.engageCnt : (k.likes ?? 0) + (k.comments ?? 0) + (k.shares ?? 0) + (k.collects ?? 0)) : 0;
 
     const summary = {
       pushedTotal: pushRows.length,
@@ -468,6 +473,7 @@ export class AiPushService {
         comments: sum((k) => k.comments ?? 0),
         shares: sum((k) => k.shares ?? 0),
         collects: sum((k) => k.collects ?? 0),
+        engage: sum((k) => engageOf(k)),
         follow: sum((k) => k.followCount ?? 0),
       },
     };
@@ -568,6 +574,7 @@ export class AiPushService {
                 comments: k.comments ?? 0,
                 shares: k.shares ?? 0,
                 collects: k.collects ?? 0,
+                engage: engageOf(k),
                 follow: k.followCount ?? 0,
               }
             : null,
@@ -613,7 +620,7 @@ export class AiPushService {
           cur.notes += 1;
           cur.exposure += k?.exposure ?? 0;
           cur.reads += k?.views ?? 0;
-          cur.interacts += (k?.likes ?? 0) + (k?.comments ?? 0) + (k?.shares ?? 0) + (k?.collects ?? 0);
+          cur.interacts += engageOf(k);
           m.set(t, cur);
         }
       }
