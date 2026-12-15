@@ -77,6 +77,26 @@
         </span>
       </div>
 
+      <!-- 全量指标视图：全部已发布笔记的累计总量（口径同内容与人群总结，不受下方筛选影响） -->
+      <div class="stat-row totals-row">
+        <div class="stat-card total">
+          <div class="stat-num">{{ fmt(s.totals.exposure) }}</div>
+          <div class="stat-label">全量曝光</div>
+        </div>
+        <div class="stat-card total">
+          <div class="stat-num">{{ fmt(s.totals.views) }}</div>
+          <div class="stat-label">全量阅读</div>
+        </div>
+        <div class="stat-card total">
+          <div class="stat-num">{{ fmt(interactionTotal) }}</div>
+          <div class="stat-label">全量互动</div>
+        </div>
+        <div class="stat-card total">
+          <div class="stat-num">{{ ctr }}%</div>
+          <div class="stat-label">CTR</div>
+        </div>
+      </div>
+
       <!-- 内容与人群总结：全部已发布笔记的当前累计表现，不受下方筛选影响（底表导入后自动按选题/人群拆分） -->
       <div class="section-title insight-title">
         内容与人群总结
@@ -300,6 +320,13 @@ const s = computed(() => ({ ...emptySummary(), ...data.value.summary }));
 const interactionTotal = computed(() =>
   s.value.totals.likes + s.value.totals.comments + s.value.totals.shares + s.value.totals.collects + s.value.totals.follow,
 );
+// CTR = 阅读 ÷ 曝光（全量已发布口径）
+const ctr = computed(() => {
+  const exp = s.value.totals.exposure;
+  if (!exp) return '0';
+  const v = (s.value.totals.views / exp) * 100;
+  return v >= 10 ? v.toFixed(1) : v.toFixed(2);
+});
 const filteredNotes = computed(() => {
   let l = data.value.notes;
   if (accountFilter.value) l = l.filter((n) => n.kosUserName?.includes(accountFilter.value));
@@ -333,13 +360,13 @@ const visibleAccounts = computed(() =>
 
 // 账号清单 list 列（账号/区域/门店/KOS昵称/账号类型 + 已发布/已推送）
 const accountColumns = [
-  { title: '账号', key: 'name', ellipsis: true },
-  { title: '区域', dataIndex: 'region', key: 'region', width: 88, ellipsis: true, customRender: ({ text }) => text || '-' },
+  { title: '账号', key: 'name', width: 230, ellipsis: true },
+  { title: '区域', dataIndex: 'region', key: 'region', width: 110, ellipsis: true, customRender: ({ text }) => text || '-' },
   { title: '门店', dataIndex: 'store', key: 'store', width: 150, ellipsis: true, customRender: ({ text }) => text || '-' },
-  { title: 'KOS昵称', dataIndex: 'operator', key: 'operator', width: 100, ellipsis: true, customRender: ({ text }) => text || '-' },
+  { title: 'KOS昵称', dataIndex: 'operator', key: 'operator', width: 110, ellipsis: true, customRender: ({ text }) => text || '-' },
   { title: '账号类型', key: 'accountType', width: 100 },
-  { title: '已发布', dataIndex: 'published', key: 'published', width: 74, align: 'right', sorter: (a, b) => a.published - b.published },
-  { title: '已推送', dataIndex: 'pushed', key: 'pushed', width: 74, align: 'right', sorter: (a, b) => a.pushed - b.pushed },
+  { title: '已发布', dataIndex: 'published', key: 'published', width: 78, align: 'right', sorter: (a, b) => a.published - b.published },
+  { title: '已推送', dataIndex: 'pushed', key: 'pushed', width: 78, align: 'right', sorter: (a, b) => a.pushed - b.pushed },
 ];
 
 const TYPE_COLORS = { 投喂KOS: 'purple', 投喂账号: 'purple', CE运营: 'blue', 全国账户: 'geekblue', 陪跑KOS: 'orange', 新增KOS: 'cyan' };
@@ -527,6 +554,17 @@ onMounted(reload);
 
 /* 内容与人群总结：两栏聚合表 + 解读段 */
 .insight-title { margin-top: 2px; }
+
+/* 全量指标视图：4 列，与漏斗卡区分（深色数字） */
+.totals-row {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.stat-card.total .stat-num { color: #0f172a; }
+
+.stat-card.total {
+  border-left: 3px solid #6366f1;
+}
 
 .insight-grid {
   display: grid;
