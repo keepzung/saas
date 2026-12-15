@@ -85,6 +85,15 @@ const RHYTHM_VARIANTS = [
 
 const pick = <T>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
 
+// 敏感词机械替换表（BrandTemplate kind=compliance_replace_map，按工作区配置）：
+// hints=注入生成系统提示词的人读版本；pairs/regexes/deletes=成稿后的确定性替换（单篇/批量统一生效）
+export interface ComplianceReplaceMap {
+  hints?: string[];
+  pairs?: [string, string][];
+  regexes?: [string, string][];
+  deletes?: string[];
+}
+
 const asArr = (v: unknown): string[] => {
   if (Array.isArray(v)) return v.map((x) => String(x)).filter(Boolean);
   if (typeof v === 'string' && v.trim()) return [v.trim()];
@@ -230,10 +239,10 @@ export class AiService {
     return parsed as T;
   }
 
-  /** 品牌模板注入材料：话术规范(全局) + 车型模板(按产品优先回退全局) + 合规模板 */
+  /** 品牌模板注入材料：话术规范(全局) + 车型模板(按产品优先回退全局) + 合规模板 + 敏感词机械替换表 */
   private async loadTemplates(brandId: number, productId?: number) {
     const rows = await this.prisma.brandTemplate.findMany({
-      where: { brandId, status: 1, kind: { in: ['script_spec', 'vehicle_template', 'compliance_template'] } },
+      where: { brandId, status: 1, kind: { in: ['script_spec', 'vehicle_template', 'compliance_template', 'compliance_replace_map'] } },
       orderBy: { id: 'asc' },
     });
     const spec = rows.find((r) => r.kind === 'script_spec') ?? null;
@@ -242,7 +251,8 @@ export class AiService {
       rows.find((r) => r.kind === 'vehicle_template' && r.productId == null) ??
       null;
     const complianceTpl = rows.find((r) => r.kind === 'compliance_template') ?? null;
-    return { spec, vehicle, complianceTpl };
+    const replaceMapRow = rows.find((r) => r.kind === 'compliance_replace_map') ?? null;
+    return { spec, vehicle, complianceTpl, replaceMapRow };
   }
 
   /** KOS 填空 → AI 生成写作策略草稿（轻量 chatJson，不扣算力；仅草稿，KOS 可继续调整） */
@@ -446,7 +456,7 @@ export class AiService {
       // 最多两次：乱码护栏命中 / 429 限流 / 偶发解析失败时先重试 LLM，仍失败才回退模板
       for (let attempt = 1; attempt <= 2; attempt++) {
         try {
-          return await this.callLlm({
+          const r = await this.callLlm({
             brandId: input.brandId,
             productName,
             knowledge,
@@ -472,6 +482,8 @@ export class AiService {
             forbidden: sForbidden,
             tone: sTone,
           });
+          // 敏感词机械替换：标题+正文（话题标签豁免），在预审前执行，质检扫描看到的已是合规稿
+          return this.sanitizeResult(r, templates.replaceMapRow);
         } catch (e) {
           this.logger.warn(`LLM 生成失败(第${attempt}次): ${e?.message ?? e}`);
         }
@@ -491,7 +503,48 @@ export class AiService {
     if (form === 'video_script') {
       fallback.script = this.fallbackScript(productName, sellingPoints);
     }
-    return fallback;
+    return this.sanitizeResult(fallback, templates.replaceMapRow);
+  }
+
+  // ── 敏感词机械替换：确定性映射（如 底价→D价），比 LLM 重写稳；话题标签豁免 ──
+  private replaceMapOf(row: { content: unknown } | null | undefined): ComplianceReplaceMap | null {
+    const c = row?.content as ComplianceReplaceMap | null | undefined;
+    if (!c || typeof c !== 'object') return null;
+    if (!c.pairs?.length && !c.regexes?.length && !c.deletes?.length) return null;
+    return c;
+  }
+
+  private applyReplaceMap(text: string, map: ComplianceReplaceMap | null): string {
+    if (!text || !map) return text ?? '';
+    let out = text;
+    for (const [from, to] of map.pairs ?? []) {
+      if (from) out = out.split(from).join(to ?? '');
+    }
+    for (const [pattern, to] of map.regexes ?? []) {
+      try {
+        out = out.replace(new RegExp(pattern, 'g'), to ?? '');
+      } catch {
+        this.logger.warn(`替换表正则非法已跳过: ${pattern}`);
+      }
+    }
+    for (const w of map.deletes ?? []) {
+      if (w) out = out.split(w).join('');
+    }
+    return out;
+  }
+
+  private sanitizeResult(result: GenerateResult, replaceMapRow: { content: unknown } | null | undefined): GenerateResult {
+    const map = this.replaceMapOf(replaceMapRow);
+    if (!map) return result;
+    const t = (s: string) => this.applyReplaceMap(s, map);
+    const script = result.script
+      ? {
+          hook: t(result.script.hook ?? ''),
+          cta: t(result.script.cta ?? ''),
+          shots: (result.script.shots ?? []).map((s) => ({ visual: t(s.visual ?? ''), voiceover: t(s.voiceover ?? '') })),
+        }
+      : result.script;
+    return { ...result, titles: result.titles.map(t), content: t(result.content), script };
   }
 
   // ── LLM 调用（按工作区路由豆包/默认智谱）─────────────────────────────
@@ -517,7 +570,7 @@ export class AiService {
     requiredTags: string[];
     forbidden?: string;
     tone: string[];
-    templates: { spec: { content: unknown } | null; vehicle: { content: unknown } | null; complianceTpl: { content: unknown } | null };
+    templates: { spec: { content: unknown } | null; vehicle: { content: unknown } | null; complianceTpl: { content: unknown } | null; replaceMapRow?: { content: unknown } | null };
   }): Promise<GenerateResult> {
     const wc = ctx.wordCount ?? '300-600';
     const kindInfo = ctx.noteKind ? NOTE_KINDS[ctx.noteKind] : null;
@@ -567,6 +620,14 @@ export class AiService {
       if (spec.donts?.length) lines.push(`禁止出现：${spec.donts.join('；')}`);
       if (spec.vocabulary?.length) lines.push(`优先用语：${spec.vocabulary.join('、')}`);
       sys.push(lines.join('\n'));
+    }
+
+    // 敏感词替换表：成稿阶段还有机械替换兜底，但要求模型第一次就按右侧写法写，减少替换痕迹
+    const replaceMap = this.replaceMapOf(ctx.templates.replaceMapRow);
+    if (replaceMap?.hints?.length) {
+      sys.push(
+        `【敏感词替换表（最高优先级：直接使用右侧写法成文，左侧原词严禁出现在标题/正文；正常语义用法除外，如「最近」「第一次」）】\n${replaceMap.hints.join('；')}`,
+      );
     }
 
     const user: string[] = [];

@@ -598,9 +598,14 @@ export class ContentproService {
         const avoidHint = blockedWords.length
           ? `以下词语禁止出现（命中会被拦截）：${blockedWords.join('、')}；请换用合规表述`
           : '';
+        // 命中词连同规则里的替代表达（replyHint）一起注入，模型才知道换成什么而不是绕着写
+        const hitGuide = audit.ruleHits
+          .map((h) => `${h.matched}→${(h.replyHint ?? '').split(/[；;]/)[0]?.trim() || '删除或换合规表述'}`)
+          .join('；');
         const retryExtra = [
           input.extra,
           avoidHint,
+          hitGuide ? `命中词替换指引（重写时按「原词→替代表达」执行）：${hitGuide}` : '',
           `上一版质检问题（务必规避）：${audit.issues.join('；')}`,
         ]
           .filter(Boolean)
@@ -1164,7 +1169,7 @@ export class ContentproService {
     for (const item of items) {
       for (let i = 0; i < item.count; i++) {
         try {
-          const result = await this.ai.generateArticle({
+          let result = await this.ai.generateArticle({
             brandId,
             productId: dto.productId,
             strategyId: item.strategyId,
@@ -1176,12 +1181,47 @@ export class ContentproService {
             form: dto.form,
           });
           // AI 预审（出厂闸门）：失败不影响落库
-          const audit = await this.ai.preReview({
+          let audit = await this.ai.preReview({
             brandId,
             title: result.titles[i % result.titles.length] ?? result.titles[0],
             content: result.content,
             noteKind: dto.noteKind,
           }).catch(() => null);
+          // 批量链路此前命中拦截级词也照常落库；现对 block 命中补一次带替换指引的重写
+          const blockHits = audit?.ruleHits?.filter((h) => h.action === 'block') ?? [];
+          if (blockHits.length) {
+            const hitGuide = blockHits
+              .map((h) => `${h.matched}→${(h.replyHint ?? '').split(/[；;]/)[0]?.trim() || '删除'}`)
+              .join('；');
+            try {
+              const retry = await this.ai.generateArticle({
+                brandId,
+                productId: dto.productId,
+                strategyId: item.strategyId,
+                directionName: item.directionName ?? undefined,
+                wordCount: item.wordCount ?? undefined,
+                extra: [dto.extra, `以下词命中拦截级合规规则，必须按「原词→替代表达」改写或删除：${hitGuide}`]
+                  .filter(Boolean)
+                  .join('\n'),
+                noteKind: dto.noteKind,
+                style: dto.style,
+                form: dto.form,
+              });
+              const retryAudit = await this.ai.preReview({
+                brandId,
+                title: retry.titles[i % retry.titles.length] ?? retry.titles[0],
+                content: retry.content,
+                noteKind: dto.noteKind,
+              }).catch(() => null);
+              const stillBlocked = retryAudit?.ruleHits?.some((h) => h.action === 'block');
+              if (!stillBlocked && (retryAudit?.score ?? 0) >= (audit?.score ?? 0)) {
+                result = retry;
+                audit = retryAudit;
+              }
+            } catch {
+              // 重写失败保留首版
+            }
+          }
           // 带图档：按策略视觉编排取图，策略未配编排时回退智能随机；纯文章档不挂图
           const imgs = withImages
             ? await this.ai.pickImages(brandId, dto.productId, item.strategyId, 4)

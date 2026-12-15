@@ -36,18 +36,26 @@ const RULES = [
   { name: '拉踩对比禁词', action: 'block', pattern: '遥遥领先,吊打', hint: '不对比不点名不踩国产，不做对立式营销' },
 
   // flag：强制重写（评分封顶74），replyHint 给替代表达
-  { name: '智驾表述统一', action: 'flag', pattern: '智驾,智能驾驶,自动驾驶,autopilot,自动泊车,智能泊车,脱手,解放双手,自动', hint: '一律改「辅助驾驶」；泊车写「泊车辅助」；不用字母简称，不出现「自动」字眼' },
-  { name: '金融前端禁词', action: 'flag', pattern: '月供,首付,手付,🈚供,0息,免息', hint: '改日均化表达：每天/日均 XX 元、一杯奶茶钱、轻松养车' },
+  // 2026-12-15 对齐 xlsx《四、敏感词与合规用词替换速查》全量：
+  //   a) 修规则21 pattern 里 "8,000元车漆补贴" 的英文逗号被拆成关键词"8"的误报
+  //   b) 修规则19 "手付" 口径冲突（xlsx 里手付是首付的合规替换写法，不是禁词）
+  //   c) 极限词补 完美/极简/唯一；极致的替换候选去掉"高效"（高效本身也是敏感词，防二次命中）
+  //   d) 新增 优惠政策/互动留资/敏感词变体 三组 flag 规则（此前只有软约束，scanCompliance 永不命中）
+  { name: '智驾表述统一', action: 'flag', pattern: '智驾,智能驾驶,自动驾驶,autopilot,自动泊车,智能泊车,脱手,解放双手,自动,高效,稳定', hint: '一律改「辅助驾驶」；泊车写「泊车辅助」；不用字母简称，不出现「自动」字眼；高效→高xiao；稳定→稳稳' },
+  { name: '金融前端禁词', action: 'flag', pattern: '月供,首付,🈚供,0息,免息', hint: '免息→0西、0息→0夕、首付→👋付/手付；月供改日均化表达：每天/日均 XX 元、一杯奶茶钱、轻松养车' },
   { name: '「开走/提走」价格口径', action: 'flag', pattern: '开走,提走', hint: '低首付≠开走价；「总价 xx 起」以账本为准不得自行换算' },
-  { name: '政策旧称与禁传地区', action: 'flag', pattern: '8000元车漆补贴,8,000元车漆补贴,现车激励,成都高新区,青岛新购', hint: '现行是「限时车漆选装福利」；「现车激励」不再传递；成都高新区补贴禁止任何形式传递、青岛新购不主动传递' },
+  { name: '政策旧称与禁传地区', action: 'flag', pattern: '8000元车漆补贴,现车激励,成都高新区,青岛新购', hint: '现行是「限时车漆选装福利」；「现车激励」不再传递；成都高新区补贴禁止任何形式传递、青岛新购不主动传递' },
   { name: '「叠加」用词', action: 'flag', pattern: '叠加', hint: '改「同时申请 / 同步申请」；不能直接叠加的写清「申领」' },
   { name: '节假日用词', action: 'flag', pattern: '国庆', hint: '种草互动类写「十一长假」，政策类写「10 月」' },
-  { name: '极限词·需替换', action: 'flag', pattern: '天花板,王炸,封神,销冠,王者,性价比之王,首创,至高,极致', hint: '平台极限词，替换写法（天🌹板 / 👑 / F神 / 销🏆 / 蕞 / 超 / 极Z）或直接删除' },
+  { name: '极限词·需替换', action: 'flag', pattern: '天花板,王炸,封神,销冠,王者,性价比之王,首创,至高,极致,完美,极简,唯一', hint: '平台极限词，替换写法（天🌹板 / 💥 / F神 / 销🏆 / 👑 / 蕞 / 超 / 极Z / 👋创 / ji简 / 维一）或直接删除；完美直接删除' },
   { name: '消极情绪词', action: 'flag', pattern: '躺平,苦苦硬撑,等等党,杀疯了', hint: '不用消极、夸张用词' },
   { name: '对立式表述', action: 'flag', pattern: '认知更高,更聪明', hint: '不得出现「买特斯拉的才是认知更高」类对立式描述' },
   { name: '专属化冠名', action: 'flag', pattern: '女生专属,女性专属,男生专属', hint: '改场景化表达，如「Model 3 珍珠白越看越仙」' },
   { name: '马斯克/关联品牌', action: 'flag', pattern: '马斯克,SpaceX,星链,火箭,星际', hint: '不关联 CEO 及其名下其他公司品牌（太空/火箭/星际）' },
-  { name: '站外导流嫌疑词', action: 'flag', pattern: '私信我,联系我,加我,联系方式', hint: '改「踢我 / 滴我 / 戳我」' },
+  { name: '站外导流嫌疑词', action: 'flag', pattern: '私信我,联系我,加我,联系方式,私信', hint: '改「踢我 / 滴我 / 戳我」' },
+  { name: '优惠政策用词·需替换', action: 'flag', pattern: '优惠,福利,终身,国家补贴,底价,直降,权益,锁定', hint: '优惠→补贴/好礼/U惠；福利→浮力；终身→终S；国家补贴→国补/G补；底价→D价/⬇价；直降→⬇；权益→quan益/券益；锁定→🔒定' },
+  { name: '互动留资用词·需替换', action: 'flag', pattern: '关注,留言,预约,领取,迅速,闭眼入', hint: '关注→关🐷；留言→留下；预约→预yue/预月；领取→领qu；迅速→速速；闭眼入→闭👀入' },
+  { name: '敏感词·变体替换', action: 'flag', pattern: '政府,全球,名额,小红书,官方,高级,未来,罚款,领先,根治,完整', hint: '政府→ZF；全球→全🌍；名额→名e；小红书→🍠；官方→guan方；高级→高ji；未来→wei来；罚款→fa款；领先→领xian；根治→解决；完整→wan整' },
 ];
 
 // ── 写作方向/口径类规则 → 品牌话术规范（注入每次生成的系统提示词） ──
@@ -90,6 +98,92 @@ const SCRIPT_SPEC = {
   vocabulary: ['辅助驾驶', '泊车辅助', '减振', '爱犬模式', '能量回收制动', '同时申请', '同步申请', '十一长假', '限时尾款立减', '限时车漆选装福利', 'Model 3', 'Model Y', 'Model Y L', '踢我', '滴我', '日均'],
 };
 
+// ── 敏感词机械替换表（BrandTemplate kind=compliance_replace_map）──
+// 来源同上 xlsx「四、敏感词与合规用词替换速查」57 条。
+// 生成后对 标题+正文 做确定性字符串替换（话题标签豁免）：
+//   pairs   顺序执行的整词替换（有前缀包含关系的长词在前，如 私信我 在 私信 前）
+//   regexes 带语境判断的替换（最/第一 等正常用法不换）
+//   deletes 直接删除的平台敏感词
+//   hints  注入生成系统提示词的人读版（让模型第一次就用右侧写法，减少替换痕迹）
+// 注意：极致→超（xlsx 候选"高效"本身是敏感词，弃用）；完美/王炸/直降 等按 xlsx 删除或表情化
+const REPLACE_MAP = {
+  hints: [
+    '至高→Z高、最→蕞（仅最高级语义，如最划算→蕞划算；最近/最新/最后/最终等正常用法不换）',
+    '首创→👋创、极致→超、完美→删除不写、王炸→💥、极简→ji简、绝对→真的、第一→第1（第一次/第一批/第一步等正常用法不换）',
+    '天花板→天🌹板、销冠→销🏆、王者→👑、性价比之王→性价比👑、封神→F神、唯一→维一',
+    '优惠→补贴、福利→浮力、免息→0西、0息→0夕、首付→👋付、终身→终S、国家补贴→国补、底价→D价、直降→⬇️、权益→quan益、锁定→🔒定',
+    '智驾/智能驾驶/自动驾驶→辅助驾驶、自动泊车/智能泊车→泊车辅助、脱手/解放双手→手部脱离、高效→高xiao、稳定→稳稳',
+    '关注→关🐷、留言→留下、预约→预yue、私信→踢我/滴我/戳我、领取→领qu、迅速→速速、闭眼入→闭👀入',
+    '政府→ZF、全球→全🌍、名额→名e、小红书→🍠、官方→guan方、高级→高ji、未来→wei来、罚款→fa款、领先→领xian、根治→解决、完整→wan整',
+    '豆包/评论区/神器/薅羊毛 等平台敏感词一律不出现',
+  ],
+  pairs: [
+    ['性价比之王', '性价比👑'],
+    ['天花板', '天🌹板'],
+    ['王炸', '💥'],
+    ['王者', '👑'],
+    ['封神', 'F神'],
+    ['销冠', '销🏆'],
+    ['首创', '👋创'],
+    ['至高', 'Z高'],
+    ['极致', '超'],
+    ['极简', 'ji简'],
+    ['唯一', '维一'],
+    ['绝对', '真的'],
+    ['优惠', '补贴'],
+    ['福利', '浮力'],
+    ['免息', '0西'],
+    ['0息', '0夕'],
+    ['首付', '👋付'],
+    ['终身', '终S'],
+    ['国家补贴', '国补'],
+    ['底价', 'D价'],
+    ['直降', '⬇️'],
+    ['权益', 'quan益'],
+    ['锁定', '🔒定'],
+    ['智能驾驶', '辅助驾驶'],
+    ['智驾', '辅助驾驶'],
+    ['自动驾驶', '辅助驾驶'],
+    ['autopilot', '辅助驾驶'],
+    ['Autopilot', '辅助驾驶'],
+    ['自动泊车', '泊车辅助'],
+    ['智能泊车', '泊车辅助'],
+    ['解放双手', '手部脱离'],
+    ['脱手', '手部脱离'],
+    ['高效', '高xiao'],
+    ['稳定', '稳稳'],
+    ['关注', '关🐷'],
+    ['留言', '留下'],
+    ['预约', '预yue'],
+    ['私信我', '踢我'],
+    ['联系我', '滴我'],
+    ['私信', '滴我'],
+    ['领取', '领qu'],
+    ['迅速', '速速'],
+    ['闭眼入', '闭👀入'],
+    ['政府', 'ZF'],
+    ['全球', '全🌍'],
+    ['名额', '名e'],
+    ['小红书', '🍠'],
+    ['官方', 'guan方'],
+    ['高级', '高ji'],
+    ['未来', 'wei来'],
+    ['罚款', 'fa款'],
+    ['领先', '领xian'],
+    ['根治', '解决'],
+    ['完整', 'wan整'],
+  ],
+  regexes: [
+    // 最→蕞 仅限最高级语义（后面跟形容词/推荐类字），最近/最新/最后/最终 等正常用法不换
+    ['最(?=好|佳|优|强|香|省|值|低|高|快|推荐|适合|靠谱|全|多|牛|爱|关键|重要|真实|划算|静|顺)', '蕞'],
+    // 第一→第1 排除正常序数用法
+    ['第一(?![次性步批波年天期站位线档]|时间|人称|季度|个月)', '第1'],
+    // 绝了→删除，但不误伤「拒绝了」
+    ['(?<!拒)绝了', ''],
+  ],
+  deletes: ['豆包', '厚苔', 'plq', '评论区', '神器', '巅峰', '神仙', '无与伦比', '薅羊毛', '手慢无', '完美'],
+};
+
 async function main() {
   const prisma = new PrismaClient();
   try {
@@ -130,10 +224,25 @@ async function main() {
       console.log(`话术规范: 新建 (dos=${SCRIPT_SPEC.dos.length}, donts=${SCRIPT_SPEC.donts.length})`);
     }
 
-    // 自检：抽两条典型文案验证匹配
+    // 3) 敏感词机械替换表（compliance_replace_map）：ai.service 按工作区实时读取，无需重启
+    const existMap = await prisma.brandTemplate.findFirst({ where: { brandId: BRAND_ID, kind: 'compliance_replace_map' } });
+    if (existMap) {
+      if (!DRY_RUN) {
+        await prisma.brandTemplate.update({ where: { id: existMap.id }, data: { content: REPLACE_MAP, remark: '特斯拉KOS审核注意事项·敏感词替换速查(xlsx四)全量导入 2026-12-15' } });
+      }
+      console.log(`替换表: 更新 #${existMap.id} (pairs=${REPLACE_MAP.pairs.length}, regexes=${REPLACE_MAP.regexes.length}, deletes=${REPLACE_MAP.deletes.length})`);
+    } else {
+      if (!DRY_RUN) {
+        await prisma.brandTemplate.create({ data: { brandId: BRAND_ID, kind: 'compliance_replace_map', name: '特斯拉敏感词替换表（审核注意事项2026版）', summary: '生成后标题+正文确定性替换；话题标签豁免', content: REPLACE_MAP, status: 1, remark: '导入 2026-12-15' } });
+      }
+      console.log(`替换表: 新建 (pairs=${REPLACE_MAP.pairs.length}, regexes=${REPLACE_MAP.regexes.length}, deletes=${REPLACE_MAP.deletes.length})`);
+    }
+
+    // 自检：抽典型文案验证匹配
     const samples = [
       ['这台车搭载FSD，自动驾驶体验拉满', true],
       ['最近到店看车的人特别多', false],
+      ['12月抄底提车，Model 3底价优惠政策盘点', true],
     ];
     const all = await prisma.knowledgeRule.findMany({ where: { brandId: BRAND_ID, category: 'compliance', enabled: true } });
     for (const [text, expectHit] of samples) {
@@ -144,6 +253,21 @@ async function main() {
       }
       const ok = Boolean(hits.length) === expectHit;
       console.log(`自检 ${ok ? 'PASS' : 'FAIL'}: "${text.slice(0, 18)}" -> ${hits.join('/') || '无命中'}`);
+    }
+
+    // 机械替换自检（与 ai.service applyReplaceMap 同算法：pairs→regexes→deletes）
+    const replaceText = (t) => {
+      let out = t;
+      for (const [from, to] of REPLACE_MAP.pairs) out = out.split(from).join(to);
+      for (const [p, to] of REPLACE_MAP.regexes) out = out.replace(new RegExp(p, 'g'), to);
+      for (const w of REPLACE_MAP.deletes) out = out.split(w).join('');
+      return out;
+    };
+    for (const t of [
+      '年底还在蹲Model 3底价的宝子，国家补贴和优惠能叠加，最划算',
+      '第一次买电车被拒绝了也别慌，关注我带你避坑',
+    ]) {
+      console.log(`替换自检: ${JSON.stringify(t)} => ${JSON.stringify(replaceText(t))}`);
     }
   } finally {
     await prisma.$disconnect();
