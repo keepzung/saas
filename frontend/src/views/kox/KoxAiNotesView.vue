@@ -216,11 +216,12 @@
       </div>
 
       <div v-if="noteTab === 'published'" class="wall">
-        <div v-for="n in filteredNotes" :key="n.materialId" class="card" @click="openNote(n)">
+        <div v-for="n in filteredNotes" :key="n.materialId" class="card" :class="{ dead: n.isDead }" @click="openNote(n)">
           <div class="cover">
             <img v-if="n.coverUrl" :src="n.coverUrl" loading="lazy" referrerpolicy="no-referrer" />
             <div v-else class="cover-ph">📝</div>
             <span class="ai-tag">AI笔记</span>
+            <span v-if="n.isDead" class="dead-tag">已删除</span>
           </div>
           <div class="title" :title="n.title">{{ n.title || '(无标题)' }}</div>
           <div class="author">
@@ -242,6 +243,7 @@
           <div class="foot" v-if="n.metrics">
             曝光 {{ fmt(n.metrics.exposure) }} · 阅读 {{ fmt(n.metrics.views) }}<template v-if="n.metrics.follow"> · 关注 {{ fmt(n.metrics.follow) }}</template>
           </div>
+          <div class="foot nomatch" v-else-if="n.isDead">已删除 · KOS 删帖且未找到重发版</div>
           <div class="foot nomatch" v-else>已发布 · 表现数据回填中</div>
         </div>
         <a-empty v-if="!filteredNotes.length && !loading" description="暂无已发布笔记" :image-style="{ height: '40px' }" style="grid-column: 1 / -1" />
@@ -462,6 +464,10 @@ async function onSync() {
 }
 
 function openNote(n) {
+  if (n.isDead) {
+    message.info('该笔记已被 KOS 删除');
+    return;
+  }
   if (n.noteUrl) window.open(n.noteUrl, '_blank');
   else message.info('该笔记暂无链接');
 }
@@ -732,6 +738,28 @@ onMounted(reload);
   top: 8px;
   left: 8px;
   background: rgba(99, 102, 241, 0.92);
+  color: #fff;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+
+/* 已删除笔记：置灰 + 右上红标 */
+.card.dead {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.card.dead .cover img,
+.card.dead .cover-ph {
+  filter: grayscale(0.9);
+}
+
+.dead-tag {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  background: rgba(220, 38, 38, 0.92);
   color: #fff;
   font-size: 11px;
   padding: 2px 8px;

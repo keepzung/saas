@@ -222,7 +222,7 @@ export class AiPushService {
       data: { lastSyncAt: new Date(), lastError: null },
     });
     this.logger.log(
-      `brand${brandId} 素材推送同步: 平台total=${total} 拉取=${rows.length} 落库=${upserted}${removed ? ` 清理=${removed.count}` : ''}${tagged ? ` 底表打标=${tagged}` : ''}${reconciled.fixed ? ` UID核对修正=${reconciled.fixed}` : ''}`,
+      `brand${brandId} 素材推送同步: 平台total=${total} 拉取=${rows.length} 落库=${upserted}${removed ? ` 清理=${removed.count}` : ''}${tagged ? ` 底表打标=${tagged}` : ''}${reconciled.fixed ? ` UID核对修正=${reconciled.fixed}` : ''}${reconciled.dead ? ` 标死=${reconciled.dead}` : ''}`,
     );
     return { pulled: rows.length, upserted, total };
   }
@@ -260,14 +260,17 @@ export class AiPushService {
   }
 
   /** UID 核对：KOS 删掉笔记自行重发会产生两个 UID，partner 平台行仍挂旧 UID（死链 404）。
-   *  按（KOS 账号, 归一化标题）在 KoxNote 找同标题笔记，取发布时间最新的一条为当前活笔记；
-   *  平台 UID 与之不同则改写（原平台 UID 留在 rawJson 可追溯）。无候选（重发改了标题/账号未监测）时保持平台 UID。 */
-  private async reconcileUids(brandId: number): Promise<{ checked: number; fixed: number }> {
+   *  权威信号=KoxNote 组织视图（KOS 删帖后笔记会从视图消失）。三层处理：
+   *  L1 同账号+归一化标题精确匹配（重发未改标题）→ 取最新为活笔记；
+   *  L2 同账号+归一化标题前 10 字重合（重发微调了标题）→ 取最新且未被其他素材占用；
+   *  L3 都找不到且原 UID 已不在该账号视图 → 标 isDead（页面显示「已删除」，不再挂死链）。
+   *  保护期：noteId 时间戳在 48h 内的新笔记跳过死链判定（视图收录有 1~2 天延迟，防误判）。 */
+  private async reconcileUids(brandId: number): Promise<{ checked: number; fixed: number; dead: number }> {
     const rows = await this.prisma.partnerPushNote.findMany({
       where: { brandId, noteId: { not: null } },
       select: { id: true, materialId: true, noteId: true, title: true, kosUserId: true },
     });
-    if (!rows.length) return { checked: 0, fixed: 0 };
+    if (!rows.length) return { checked: 0, fixed: 0, dead: 0 };
     const kosIds = [...new Set(rows.map((r) => r.kosUserId).filter(Boolean))] as string[];
     const notes = await this.prisma.koxNote.findMany({
       where: { brandId, account: { authorId: { in: kosIds } } },
@@ -278,32 +281,91 @@ export class AiPushService {
         account: { select: { authorId: true } },
       },
     });
-    // (authorId, normTitle) → 按 publishTime 升序的候选列表
-    const groups = new Map<string, { noteId: string; at: number }[]>();
-    for (const k of notes) {
-      const key = `${k.account?.authorId ?? ''}|${AiPushService.normTitle(k.title)}`;
-      const g = groups.get(key) ?? [];
-      g.push({ noteId: k.noteId, at: k.publishTime?.getTime() ?? 0 });
-      groups.set(key, g);
+    // 按账号分组：noteId 集合 + 归一化标题索引 + 按发布时间升序的候选列表
+    interface AccNotes {
+      ids: Set<string>;
+      byNormTitle: Map<string, { noteId: string; at: number }[]>;
+      all: { noteId: string; norm: string; at: number }[];
     }
-    for (const g of groups.values()) g.sort((a, b) => a.at - b.at);
+    const byAcc = new Map<string, AccNotes>();
+    for (const k of notes) {
+      const key = k.account?.authorId ?? '';
+      const acc: AccNotes =
+        byAcc.get(key) ?? { ids: new Set<string>(), byNormTitle: new Map(), all: [] };
+      const norm = AiPushService.normTitle(k.title);
+      acc.ids.add(k.noteId);
+      const tList = acc.byNormTitle.get(norm) ?? [];
+      tList.push({ noteId: k.noteId, at: k.publishTime?.getTime() ?? 0 });
+      acc.byNormTitle.set(norm, tList);
+      acc.all.push({ noteId: k.noteId, norm, at: k.publishTime?.getTime() ?? 0 });
+      byAcc.set(key, acc);
+    }
+    for (const acc of byAcc.values()) {
+      acc.byNormTitle.forEach((l) => l.sort((a, b) => a.at - b.at));
+      acc.all.sort((a, b) => a.at - b.at);
+    }
+
+    // 小红书 noteId 前 8 位 hex = 创建时间（秒级），解析失败按无穷老处理（允许死链判定）
+    const noteTime = (id: string): number => {
+      const n = parseInt(id.slice(0, 8), 16);
+      return Number.isNaN(n) ? 0 : n * 1000;
+    };
+    const DEAD_GRACE_MS = 48 * 3600 * 1000;
 
     let fixed = 0;
+    let dead = 0;
+    const takenNoteIds = new Set(rows.map((r) => r.noteId!)); // 防两个素材绑到同一篇笔记
     for (const r of rows) {
-      const g = groups.get(`${r.kosUserId ?? ''}|${AiPushService.normTitle(r.title)}`);
-      if (!g?.length) continue;
-      const best = g[g.length - 1]; // 最新一条 = 当前活笔记
-      if (best.noteId === r.noteId) continue;
-      await this.prisma.partnerPushNote.update({
-        where: { id: r.id },
-        data: { noteId: best.noteId },
-      });
-      fixed += 1;
+      const acc = byAcc.get(r.kosUserId ?? '');
+      if (!acc || !acc.ids.size) continue; // 账号不在监测视图范围：无法判定，保持平台 UID
+      if (acc.ids.has(r.noteId!)) {
+        // 平台 UID 在视图里 = 活笔记；清掉历史误标的 dead
+        await this.prisma.partnerPushNote
+          .update({ where: { id: r.id }, data: { isDead: false } })
+          .catch(() => undefined);
+        continue;
+      }
+      // 平台 UID 不在视图：先尝试找回重发版
+      const norm = AiPushService.normTitle(r.title);
+      const exact = acc.byNormTitle.get(norm);
+      const pickLatest = (list: { noteId: string; at: number }[]) => {
+        for (let i = list.length - 1; i >= 0; i--) {
+          const cand = list[i];
+          if (cand.noteId !== r.noteId && !takenNoteIds.has(cand.noteId)) return cand;
+        }
+        return null;
+      };
+      let best = exact ? pickLatest(exact) : null;
+      if (!best) {
+        // L2 模糊：归一化标题前 10 字重合的候选（重发微调标题）
+        const prefix = norm.slice(0, 10);
+        if (prefix) {
+          const fuzzy = acc.all.filter((c) => c.noteId !== r.noteId && !takenNoteIds.has(c.noteId) && c.norm.startsWith(prefix));
+          best = pickLatest(fuzzy);
+        }
+      }
+      if (best) {
+        await this.prisma.partnerPushNote.update({
+          where: { id: r.id },
+          data: { noteId: best.noteId, isDead: false },
+        });
+        takenNoteIds.add(best.noteId);
+        fixed += 1;
+        this.logger.log(
+          `UID核对修正 material=${r.materialId} "${(r.title ?? '').slice(0, 24)}" ${r.noteId} → ${best.noteId}`,
+        );
+        continue;
+      }
+      // L3 找不到替代：新笔记在视图收录保护期内则不动（无法判定），否则标已删除
+      const age = Date.now() - noteTime(r.noteId!);
+      if (age < DEAD_GRACE_MS) continue;
+      await this.prisma.partnerPushNote.update({ where: { id: r.id }, data: { isDead: true } });
+      dead += 1;
       this.logger.log(
-        `UID核对修正 material=${r.materialId} "${(r.title ?? '').slice(0, 24)}" ${r.noteId} → ${best.noteId}`,
+        `UID核对标死 material=${r.materialId} "${(r.title ?? '').slice(0, 24)}" ${r.noteId}（视图已无此笔记且无重发替代）`,
       );
     }
-    return { checked: rows.length, fixed };
+    return { checked: rows.length, fixed, dead };
   }
 
   /** 同步失败留痕（session-watch 据此告警；成功同步会清掉 lastError） */
@@ -494,6 +556,7 @@ export class AiPushService {
           kosUserName: r.kosUserName,
           topicTags: r.topicTags,
           audienceTags: r.audienceTags,
+          isDead: r.isDead,
           pushStatus: r.pushStatus,
           statusName: PUSH_STATUS_NAMES[r.pushStatus ?? 0] ?? `状态${r.pushStatus ?? '?'}`,
           publishTime: (k?.publishTime ?? r.publishTime)?.toISOString() ?? null,
