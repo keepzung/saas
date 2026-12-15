@@ -13,7 +13,7 @@ const { createRequire } = require('module');
 const ROOT = path.resolve(__dirname, '..');
 const backendRequire = createRequire(path.join(ROOT, 'backend', 'noop.js'));
 const { PrismaClient } = backendRequire('@prisma/client');
-const bcrypt = backendRequire('bcrypt');
+const bcrypt = backendRequire('bcryptjs');
 
 const envPath = path.join(ROOT, 'backend', '.env');
 if (fs.existsSync(envPath)) {
