@@ -494,6 +494,8 @@ export class AiPushService {
       operator: string;
       latestAt: string;
       latest: { title?: string; coverUrl?: string; noteUrl?: string } | null;
+      // 展开明细：该账号全部推送素材（标题/推送时间/素材状态，账号清单行展开用）
+      items: { title: string | null; pushTime: string; statusName: string; status: number; published: boolean; noteUrl: string | null }[];
     }
     const accountAgg = new Map<string, AccountAgg>();
     for (const r of pushRows) {
@@ -513,11 +515,20 @@ export class AiPushService {
         operator: ka?.operatorName ?? '',
         latestAt: '',
         latest: null,
+        items: [],
       };
       cur.pushed += 1;
       if (r.noteId) cur.published += 1;
       // updatedAt 倒序取最新素材行；发布过的行优先做封面来源（KoxNote 封面稳定）
       const k = r.noteId ? koxMap.get(r.noteId) : undefined;
+      cur.items.push({
+        title: r.title ?? null,
+        pushTime: r.updatedAt.toISOString(),
+        statusName: PUSH_STATUS_NAMES[r.pushStatus ?? 0] ?? `状态${r.pushStatus ?? '?'}`,
+        status: r.pushStatus ?? 0,
+        published: !!r.noteId,
+        noteUrl: k?.noteUrl ?? null,
+      });
       const cand = {
         title: r.title ?? undefined,
         coverUrl: k?.coverUrl ?? r.coverUrl ?? undefined,
@@ -547,6 +558,7 @@ export class AiPushService {
         kosNick: a.kosNick,
         operator: a.operator,
         latestNote: a.latest,
+        items: [...a.items].sort((x, y) => y.pushTime.localeCompare(x.pushTime)),
       }))
       .sort((a, b) => b.published - a.published || b.pushed - a.pushed);
 

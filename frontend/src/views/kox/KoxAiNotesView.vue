@@ -197,6 +197,27 @@
             <span v-else class="muted">-</span>
           </template>
         </template>
+        <!-- 展开明细：该 KOS 的全部推送素材（标题/推送时间/素材状态） -->
+        <template #expandedRowRender="{ record }">
+          <div class="acct-items" @click.stop>
+            <div v-for="(it, idx) in record.items" :key="idx" class="acct-item">
+              <span class="item-idx">{{ idx + 1 }}</span>
+              <a
+                v-if="it.noteUrl"
+                class="item-title link"
+                :href="it.noteUrl"
+                target="_blank"
+                rel="noreferrer"
+                :title="it.title || '(无标题)'"
+                >{{ it.title || '(无标题)' }}</a
+              >
+              <span v-else class="item-title" :title="it.title || '(无标题)'">{{ it.title || '(无标题)' }}</span>
+              <span class="item-time">{{ fmtTime(it.pushTime) }}</span>
+              <a-tag class="item-status" :color="statusColor(it.status)">{{ it.statusName }}</a-tag>
+            </div>
+            <div v-if="!record.items?.length" class="muted" style="padding: 4px 0">该账号暂无推送素材</div>
+          </div>
+        </template>
         <template #emptyText>
           <a-empty description="暂无账号数据" :image-style="{ height: '40px' }" />
         </template>
@@ -642,6 +663,57 @@ onMounted(reload);
 
 .account-list :deep(tr.acct-row-active td) {
   background: #eff6ff;
+}
+
+/* 展开明细：账号行展开后按行展示推送素材（标题/推送时间/素材状态） */
+.acct-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0;
+}
+
+.acct-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 3px 0;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.item-idx {
+  flex: none;
+  width: 20px;
+  text-align: right;
+  color: #999;
+}
+
+.item-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.item-title.link {
+  color: #2563eb;
+}
+
+.item-title.link:hover {
+  text-decoration: underline;
+}
+
+.item-time {
+  flex: none;
+  width: 130px;
+  color: #999;
+}
+
+.item-status {
+  flex: none;
+  margin-right: 0;
 }
 
 .acct-cell {
