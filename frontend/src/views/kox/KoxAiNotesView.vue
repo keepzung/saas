@@ -363,7 +363,7 @@ const accountColumns = [
   { title: '账号', key: 'name', width: 230, ellipsis: true },
   { title: '区域', dataIndex: 'region', key: 'region', width: 110, ellipsis: true, customRender: ({ text }) => text || '-' },
   { title: '门店', dataIndex: 'store', key: 'store', width: 150, ellipsis: true, customRender: ({ text }) => text || '-' },
-  { title: 'KOS昵称', dataIndex: 'operator', key: 'operator', width: 110, ellipsis: true, customRender: ({ text }) => text || '-' },
+  { title: 'KOS昵称', dataIndex: 'kosNick', key: 'kosNick', width: 110, ellipsis: true, customRender: ({ text, record }) => text || record.name || '-' },
   { title: '账号类型', key: 'accountType', width: 100 },
   { title: '已发布', dataIndex: 'published', key: 'published', width: 78, align: 'right', sorter: (a, b) => a.published - b.published },
   { title: '已推送', dataIndex: 'pushed', key: 'pushed', width: 78, align: 'right', sorter: (a, b) => a.pushed - b.pushed },

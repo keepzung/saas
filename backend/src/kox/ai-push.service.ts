@@ -422,6 +422,7 @@ export class AiPushService {
       region: string;
       store: string;
       accountType: string;
+      kosNick: string;
       operator: string;
       latestAt: string;
       latest: { title?: string; coverUrl?: string; noteUrl?: string } | null;
@@ -439,6 +440,8 @@ export class AiPushService {
         region: ka?.regionName ?? regionByNick.get(name) ?? '',
         store: ka?.storeName ?? '',
         accountType: ka?.accountTag ?? '',
+        // KOS昵称：账号底表昵称优先（与 partner kosUserName 实测一致，底表为权威源），回退 partner 行
+        kosNick: ka?.nickname ?? name,
         operator: ka?.operatorName ?? '',
         latestAt: '',
         latest: null,
@@ -473,6 +476,7 @@ export class AiPushService {
         region: a.region,
         store: a.store,
         accountType: a.accountType,
+        kosNick: a.kosNick,
         operator: a.operator,
         latestNote: a.latest,
       }))
