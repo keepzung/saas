@@ -213,7 +213,9 @@
               >
               <span v-else class="item-title" :title="it.title || '(无标题)'">{{ it.title || '(无标题)' }}</span>
               <span class="item-time">{{ fmtTime(it.pushTime) }}</span>
-              <a-tag class="item-status" :color="statusColor(it.status)">{{ it.statusName }}</a-tag>
+              <a-tag class="item-status" :color="it.isDead ? 'red' : statusColor(it.status)">
+                {{ it.isDead ? '已删除' : it.statusName }}
+              </a-tag>
             </div>
             <div v-if="!record.items?.length" class="muted" style="padding: 4px 0">该账号暂无推送素材</div>
           </div>
@@ -507,6 +509,7 @@ function onExport() {
     ? filteredNotes.value.map((n) => ({
         标题: n.title ?? '',
         KOS账号: n.kosUserName ?? '',
+        状态: n.isDead ? '已删除' : '已发布',
         笔记UID: n.noteId ?? '',
         话题: (n.topicTags ?? []).join('、'),
         人群: (n.audienceTags ?? []).join('、'),

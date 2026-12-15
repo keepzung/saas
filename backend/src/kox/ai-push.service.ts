@@ -259,16 +259,22 @@ export class AiPushService {
     return tagged;
   }
 
-  /** UID 核对：KOS 删掉笔记自行重发会产生两个 UID，partner 平台行仍挂旧 UID（死链 404）。
-   *  权威信号=KoxNote 组织视图（KOS 删帖后笔记会从视图消失）。三层处理：
-   *  L1 同账号+归一化标题精确匹配（重发未改标题）→ 取最新为活笔记；
-   *  L2 同账号+归一化标题前 10 字重合（重发微调了标题）→ 取最新且未被其他素材占用；
-   *  L3 都找不到且原 UID 已不在该账号视图 → 标 isDead（页面显示「已删除」，不再挂死链）。
-   *  保护期：noteId 时间戳在 48h 内的新笔记跳过死链判定（视图收录有 1~2 天延迟，防误判）。 */
+  /** UID 核对 + 删帖判定。
+   *  KOS 删除笔记后，partner 素材推送行永远停留在「发布成功」、我们的 KoxNote 表也只增不删，
+   *  平台侧没有任何删除标记可拉，唯一权威信号 = 笔记从聚光「商业内容管理」列表消失：
+   *  KoxContentNoteDaily 是每日走查逐笔记单日行（顶部约 3000 篇、按发布时间倒序），
+   *  活笔记每个采集日都会新增一行，删帖后立即断流。分两层处理：
+   *  L4（有走查行的笔记）：最后被走到日与最新采集日差 ≥2 天、账号当日仍被走查、
+   *      发布 ≤20 天（走查窗口内）→ 标 isDead；差 =0 → 活（并撤历史误标，笔记复活自动恢复）。
+   *  L1~L3（noteId 从未进 KoxNote 的）：KOS 删帖重发产生新 UID，partner 行仍挂旧 UID（死链 404）。
+   *      L1 同账号+归一化标题精确匹配（重发未改标题）→ 取最新为活笔记；
+   *      L2 同账号+归一化标题前 10 字重合（重发微调了标题）→ 取最新且未被其他素材占用；
+   *      L3 都找不到且原 UID 已不在该账号视图 → 标 isDead（页面显示「已删除」，不再挂死链）。
+   *  保护期：noteId 时间戳在 48h 内的新笔记跳过 L3 死链判定（视图收录有 1~2 天延迟，防误判）。 */
   private async reconcileUids(brandId: number): Promise<{ checked: number; fixed: number; dead: number }> {
     const rows = await this.prisma.partnerPushNote.findMany({
       where: { brandId, noteId: { not: null } },
-      select: { id: true, materialId: true, noteId: true, title: true, kosUserId: true },
+      select: { id: true, materialId: true, noteId: true, title: true, kosUserId: true, isDead: true },
     });
     if (!rows.length) return { checked: 0, fixed: 0, dead: 0 };
     const kosIds = [...new Set(rows.map((r) => r.kosUserId).filter(Boolean))] as string[];
@@ -288,6 +294,7 @@ export class AiPushService {
       all: { noteId: string; norm: string; at: number }[];
     }
     const byAcc = new Map<string, AccNotes>();
+    const pubAtByNote = new Map<string, number>(); // noteId → 发布时间 ms（L4 走查窗口判定用）
     for (const k of notes) {
       const key = k.account?.authorId ?? '';
       const acc: AccNotes =
@@ -299,10 +306,48 @@ export class AiPushService {
       acc.byNormTitle.set(norm, tList);
       acc.all.push({ noteId: k.noteId, norm, at: k.publishTime?.getTime() ?? 0 });
       byAcc.set(key, acc);
+      if (!pubAtByNote.has(k.noteId)) pubAtByNote.set(k.noteId, k.publishTime?.getTime() ?? 0);
     }
     for (const acc of byAcc.values()) {
       acc.byNormTitle.forEach((l) => l.sort((a, b) => a.at - b.at));
       acc.all.sort((a, b) => a.at - b.at);
+    }
+
+    // ── L4 删帖判定数据准备（聚光列表消失信号，见方法头注释）──
+    const DAY_MS = 24 * 3600 * 1000;
+    const WALK_WINDOW_MS = 20 * DAY_MS; // 每日走查=发布时间倒序顶部约3000篇，≈20天窗口
+    const latestAgg = await this.prisma.koxContentNoteDaily.aggregate({
+      where: { brandId },
+      _max: { day: true },
+    });
+    const latestDay = latestAgg._max.day;
+    // 采集健康门：最新采集日行数过少 = 当日走查失败/半量，此时不判不撤（防误杀）
+    const dailyHealthy =
+      !!latestDay &&
+      (await this.prisma.koxContentNoteDaily.count({ where: { brandId, day: latestDay } })) >= 1500;
+    const lastDayByNote = new Map<string, Date>();
+    const coveredAccIds = new Set<string>(); // 当日仍有走查行的账号（账号未沉到走查窗口外）
+    if (latestDay) {
+      const noteIdsAll = rows.map((r) => r.noteId!);
+      for (let i = 0; i < noteIdsAll.length; i += 500) {
+        const grouped = await this.prisma.koxContentNoteDaily.groupBy({
+          by: ['noteId'],
+          where: { brandId, noteId: { in: noteIdsAll.slice(i, i + 500) } },
+          _max: { day: true },
+        });
+        for (const g of grouped) if (g._max.day) lastDayByNote.set(g.noteId, g._max.day);
+      }
+      const latestNoteIds = new Set(
+        (
+          await this.prisma.koxContentNoteDaily.findMany({
+            where: { brandId, day: latestDay },
+            select: { noteId: true },
+          })
+        ).map((r) => r.noteId),
+      );
+      for (const [accId, acc] of byAcc) {
+        if (acc.all.some((n) => latestNoteIds.has(n.noteId))) coveredAccIds.add(accId);
+      }
     }
 
     // 小红书 noteId 前 8 位 hex = 创建时间（秒级），解析失败按无穷老处理（允许死链判定）
@@ -317,9 +362,38 @@ export class AiPushService {
     const takenNoteIds = new Set(rows.map((r) => r.noteId!)); // 防两个素材绑到同一篇笔记
     for (const r of rows) {
       const acc = byAcc.get(r.kosUserId ?? '');
+      // L4 列表消失判定：有走查行的笔记（已收割进 KoxNote 后 KOS 再删，L1~L3 对此失明——表里行还在）
+      const last = lastDayByNote.get(r.noteId!);
+      if (last && latestDay && acc) {
+        if (!dailyHealthy) continue; // 当日走查失败/半量：不判不撤
+        const gap = Math.floor((latestDay.getTime() - last.getTime()) / DAY_MS);
+        if (gap <= 0) {
+          // 最近采集日仍在商业内容列表 = 活笔记；清历史误标（误标自愈）
+          if (r.isDead) {
+            await this.prisma.partnerPushNote
+              .update({ where: { id: r.id }, data: { isDead: false } })
+              .catch(() => undefined);
+          }
+          continue;
+        }
+        const publishedAt = pubAtByNote.get(r.noteId!) ?? 0;
+        const inWindow = publishedAt > 0 && latestDay.getTime() - publishedAt <= WALK_WINDOW_MS;
+        if (gap >= 2 && inWindow && coveredAccIds.has(r.kosUserId!)) {
+          // 连续≥2个采集日未出现在列表（账号当日仍被走查、笔记在走查窗口内）= 已删除
+          if (!r.isDead) {
+            await this.prisma.partnerPushNote.update({ where: { id: r.id }, data: { isDead: true } });
+            dead += 1;
+            this.logger.log(
+              `列表消失标死 material=${r.materialId} "${(r.title ?? '').slice(0, 24)}" ${r.noteId}（连续${gap}个采集日未在商业内容列表，KOS 删帖）`,
+            );
+          }
+          continue; // 已标死的维持现状
+        }
+        continue; // gap=1 判据不足：本轮不标不撤，等下一轮
+      }
       if (!acc || !acc.ids.size) continue; // 账号不在监测视图范围：无法判定，保持平台 UID
       if (acc.ids.has(r.noteId!)) {
-        // 平台 UID 在视图里 = 活笔记；清掉历史误标的 dead
+        // 平台 UID 在视图里且无走查行（走查通道启用前的老笔记）= 活笔记；清掉历史误标的 dead
         await this.prisma.partnerPushNote
           .update({ where: { id: r.id }, data: { isDead: false } })
           .catch(() => undefined);
@@ -453,6 +527,11 @@ export class AiPushService {
     const engageOf = (k?: { engageCnt?: number | null; likes?: number | null; comments?: number | null; shares?: number | null; collects?: number | null } | null) =>
       k ? (k.engageCnt && k.engageCnt > 0 ? k.engageCnt : (k.likes ?? 0) + (k.comments ?? 0) + (k.shares ?? 0) + (k.collects ?? 0)) : 0;
 
+    // 发布笔记链接：优先用采集到的 KoxNote.noteUrl；刚发布（T+1 采集尚未覆盖）直接由 noteId 构造，
+    // 与页面既有链接同格式（登录浏览器可开）。已删除的笔记不挂链接（页面点击提示「已被 KOS 删除」）
+    const noteUrlOf = (r: { noteId: string | null; isDead: boolean }, k?: { noteUrl?: string | null } | null): string | null =>
+      r.isDead || !r.noteId ? null : (k?.noteUrl ?? `https://www.xiaohongshu.com/explore/${r.noteId}`);
+
     const summary = {
       pushedTotal: pushRows.length,
       publishedCount: published.length,
@@ -495,7 +574,7 @@ export class AiPushService {
       latestAt: string;
       latest: { title?: string; coverUrl?: string; noteUrl?: string } | null;
       // 展开明细：该账号全部推送素材（标题/推送时间/素材状态，账号清单行展开用）
-      items: { title: string | null; pushTime: string; statusName: string; status: number; published: boolean; noteUrl: string | null }[];
+      items: { title: string | null; pushTime: string; statusName: string; status: number; published: boolean; isDead: boolean; noteUrl: string | null }[];
     }
     const accountAgg = new Map<string, AccountAgg>();
     for (const r of pushRows) {
@@ -527,7 +606,8 @@ export class AiPushService {
         statusName: PUSH_STATUS_NAMES[r.pushStatus ?? 0] ?? `状态${r.pushStatus ?? '?'}`,
         status: r.pushStatus ?? 0,
         published: !!r.noteId,
-        noteUrl: k?.noteUrl ?? null,
+        isDead: r.isDead,
+        noteUrl: noteUrlOf(r, k),
       });
       const cand = {
         title: r.title ?? undefined,
@@ -570,7 +650,7 @@ export class AiPushService {
           title: r.title,
           noteId: r.noteId,
           coverUrl: k?.coverUrl ?? r.coverUrl ?? null,
-          noteUrl: k?.noteUrl ?? null,
+          noteUrl: noteUrlOf(r, k),
           kosUserName: r.kosUserName,
           topicTags: r.topicTags,
           audienceTags: r.audienceTags,
