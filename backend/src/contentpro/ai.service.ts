@@ -589,6 +589,13 @@ export class AiService {
       sys.push(`要求：标题 ≤20 字；正文 ${wc} 字，分段自然，可用 emoji 列卖点，结尾引导私信/到店；`);
       sys.push('标签 4-6 个，# 后接关键词。');
     }
+    // 标题硬性要求（12-15 用户要求）：必须带产品/车型名；生成后还有校验+机械兜底
+    const titleKeyword = (String(ctx.productName).match(/Model\s*[3YSX]\s*L?/i)?.[0] ?? ctx.productName).trim();
+    if (titleKeyword && titleKeyword !== '产品') {
+      sys.push(
+        `标题硬性要求：每个候选标题都必须原样包含产品名「${titleKeyword}」（如「${titleKeyword}｜主题」式或自然嵌入主题词），不得只写主题不出现产品名。`,
+      );
+    }
     // 身份防泄漏：角色设定仅用于定调，严禁把身份自述写进正文（含门店销售/小姐姐/写手/博主）
     sys.push(
       '身份规则（最高优先级）：严禁在正文或口播中出现任何身份自述式开场或自我介绍，包括但不限于「作为××门店的小姐姐/销售/顾问/员工」「作为××销售兼车主」「我是××门店的…」「作为小红书写手/博主/编导」等。不要在开头自报家门，也不要在结尾提及写作这件事——直接从用车痛点、选车纠结或真实场景切入。',
@@ -734,6 +741,22 @@ export class AiService {
       ).catch(() => null);
       if (retried && !IDENTITY_INTRO_RE.test(retried.content.slice(0, 100))) {
         parsed = retried;
+      }
+    }
+    // 标题必须带产品/车型名：漏写时定向重写一次；仍漏则给缺词的候选机械补「产品名｜」前缀（确定性兜底）
+    if (titleKeyword) {
+      const kw = titleKeyword.toLowerCase().replace(/\s+/g, '');
+      const hasKw = (t: string) => t.toLowerCase().replace(/\s+/g, '').includes(kw);
+      if (!parsed.titles.some(hasKw)) {
+        this.logger.warn(`标题未带产品名「${titleKeyword}」，触发定向重写`);
+        const retried = await requestOnce(
+          `【硬性纠正】三个候选标题都必须原样包含产品名「${titleKeyword}」，按「${titleKeyword}｜主题」式或自然嵌入重写标题；正文保持原样。`,
+        ).catch(() => null);
+        if (retried && retried.titles.some(hasKw) && !IDENTITY_INTRO_RE.test(retried.content.slice(0, 100))) {
+          parsed = retried;
+        } else if (!parsed.titles.some(hasKw)) {
+          parsed = { ...parsed, titles: parsed.titles.map((t) => (hasKw(t) ? t : `${titleKeyword}｜${t}`)) };
+        }
       }
     }
     let script: VideoScript | null = null;
