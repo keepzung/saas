@@ -75,6 +75,11 @@ async function main() {
       }
       const uid = user?.id;
       if (!DRY_RUN && uid) {
+        // 领养同步提权为项目管理员（已是 MANAGER/ADMIN 则不动）
+        if (user.role === 'SALES') {
+          await prisma.user.update({ where: { id: uid }, data: { role: 'MANAGER', adminFlag: 0 } });
+          action += ' → 提权 MANAGER';
+        }
         // 挂 brand12（已挂但角色不同 → 重建为项目管理员）
         const exist = await prisma.brandMember.findFirst({ where: { userId: uid, brandId: BRAND_ID } });
         if (exist && exist.roleKey !== ROLE_KEY) {
