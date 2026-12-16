@@ -65,4 +65,5 @@ export const getAiPushOverview = (params) =>
   request.get('/kox/ai-push/overview', { params });
 
 export const triggerAiPushSync = (data) =>
-  request.post('/kox/ai-push/sync', data);
+  // 同步命中登录态失效时后端会自动重登再重试（脚本级登录约 15~30s），默认 30s 不够
+  request.post('/kox/ai-push/sync', data, { timeout: 180000 });

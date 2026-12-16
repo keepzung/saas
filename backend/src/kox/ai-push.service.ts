@@ -1,4 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { execFile } from 'child_process';
+import { existsSync } from 'fs';
+import { join } from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import { withXhsProxy } from '../common/xhs-fetch';
 
@@ -575,6 +578,52 @@ export class AiPushService {
     await this.prisma.partnerPushConfig
       .updateMany({ where: { brandId }, data: { lastError: message.slice(0, 500) } })
       .catch(() => undefined);
+  }
+
+  /** 拉取源自愈：调 assist-login-push-source.cjs 重登（账密脚本自读 backend/.env，写回 PartnerPushConfig）。
+   *  此前只有 cron 包装脚本会自愈，页面「同步推送记录」按钮直接调 API 撞上失效窗口只会报错——
+   *  本方法让按钮同享自愈（后端进程=root，Xvfb :99 常驻 + /root/.cache chromium 可读，依赖齐全）。
+   *  六宫格验证码场景脚本会等人工作答，100s 封顶放弃（宁可不判不卡死请求），cron 仍是兜底。 */
+  private reloginLock = false;
+  async reloginPushSource(brandId: number): Promise<boolean> {
+    if (this.reloginLock) {
+      this.logger.warn('拉取源重登已在进行中，跳过并发触发');
+      return false;
+    }
+    // dist=kox/../../..=repo根；src 同深度。env 可覆盖脚本路径
+    const script =
+      process.env.PARTNER_PUSH_LOGIN_SCRIPT?.trim() ||
+      join(__dirname, '..', '..', '..', 'tools', 'spark', 'assist-login-push-source.cjs');
+    if (!existsSync(script)) {
+      this.logger.warn(`拉取源重登脚本不存在: ${script}`);
+      return false;
+    }
+    this.reloginLock = true;
+    try {
+      const account = process.env.PARTNER_PUSH_USER?.trim() ?? '';
+      const password = process.env.PARTNER_PUSH_PASS?.trim() ?? '';
+      if (!account || !password) {
+        this.logger.warn('未配置 PARTNER_PUSH_USER/PASS，无法自愈重登');
+        return false;
+      }
+      this.logger.log(`拉取源登录态失效，API 内自动重登（brand${brandId}）...`);
+      const { stdout } = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+        execFile(
+          'node',
+          [script, String(brandId), account, password],
+          { timeout: 100_000, maxBuffer: 4 * 1024 * 1024, cwd: join(script, '..', '..') },
+          (err, out, errOut) => (err ? reject(Object.assign(err, { stdout: out, stderr: errOut })) : resolve({ stdout: out, stderr: errOut })),
+        );
+      });
+      const ok = /"ok":\s*true/.test(stdout);
+      this.logger.log(`自动重登${ok ? '成功' : '失败'}: ${stdout.trim().slice(-160).replace(/\n/g, ' ')}`);
+      return ok;
+    } catch (e) {
+      this.logger.warn(`自动重登异常: ${(e as Error).message}`);
+      return false;
+    } finally {
+      this.reloginLock = false;
+    }
   }
 
   /** 热门内容/笔记列表打「AI笔记」标记用的 noteId 集合 */

@@ -15,7 +15,7 @@ import {
 import { Request } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ImportAccountRow, KoxService } from './kox.service';
-import { AiPushService } from './ai-push.service';
+import { AiPushService, PartnerPushCookieExpiredError } from './ai-push.service';
 
 @Controller()
 @UseGuards(JwtAuthGuard)
@@ -40,7 +40,20 @@ export class KoxController {
     try {
       return await this.aiPushService.sync(brandId);
     } catch (e) {
+      // 拉取源登录态失效：API 内自动重登再重试一次（与 cron 包装脚本同款自愈，
+      // 让页面「同步推送记录」按钮在失效窗口内也能一键恢复，而不是干报错）
       const msg = (e as Error).message;
+      if (e instanceof PartnerPushCookieExpiredError || /未配置|登录态已失效/.test(msg)) {
+        const healed = await this.aiPushService.reloginPushSource(brandId);
+        if (healed) {
+          try {
+            return await this.aiPushService.sync(brandId);
+          } catch (e2) {
+            await this.aiPushService.recordSyncError(brandId, (e2 as Error).message);
+            return { error: (e2 as Error).message };
+          }
+        }
+      }
       await this.aiPushService.recordSyncError(brandId, msg);
       return { error: msg };
     }
