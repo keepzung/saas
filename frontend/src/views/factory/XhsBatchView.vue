@@ -49,29 +49,36 @@
               <span class="c-words">字数</span>
               <span class="c-count">数量</span>
             </div>
-            <div v-for="row in visibleMatrix" :key="row.id" class="tr" :class="{ checked: row.checked }">
-              <span class="c-check"><a-checkbox v-model:checked="row.checked" /></span>
-              <span class="c-strategy">
-                <div class="cs-name">{{ row.name }}</div>
-                <div class="cs-desc">{{ row.description }}</div>
-              </span>
-              <span class="c-dir">
-                <a-select
-                  v-model:value="row.direction"
-                  size="small"
-                  style="width: 100%"
-                  :options="row.directionOptions"
-                  :disabled="!row.checked"
-                />
-              </span>
-              <span class="c-img"><a-tag class="img-tag">精准编排</a-tag></span>
-              <span class="c-words">
-                <a-select v-model:value="row.wordCount" size="small" style="width: 100%" :options="WORD_OPTIONS" :disabled="!row.checked" />
-              </span>
-              <span class="c-count">
-                <a-input-number v-model:value="row.count" size="small" :min="1" :max="20" :disabled="!row.checked" />
-              </span>
-            </div>
+            <template v-for="g in groupedMatrix" :key="g.key">
+              <div class="tr-goal">
+                <span class="tg-dot" :class="g.dot" />
+                <span class="tg-label">{{ g.label }}</span>
+                <span class="tg-count">{{ g.items.length }} 条</span>
+              </div>
+              <div v-for="row in g.items" :key="row.id" class="tr" :class="{ checked: row.checked }">
+                <span class="c-check"><a-checkbox v-model:checked="row.checked" /></span>
+                <span class="c-strategy">
+                  <div class="cs-name">{{ row.name }}</div>
+                  <div class="cs-desc">{{ row.description }}</div>
+                </span>
+                <span class="c-dir">
+                  <a-select
+                    v-model:value="row.direction"
+                    size="small"
+                    style="width: 100%"
+                    :options="row.directionOptions"
+                    :disabled="!row.checked"
+                  />
+                </span>
+                <span class="c-img"><a-tag class="img-tag">精准编排</a-tag></span>
+                <span class="c-words">
+                  <a-select v-model:value="row.wordCount" size="small" style="width: 100%" :options="WORD_OPTIONS" :disabled="!row.checked" />
+                </span>
+                <span class="c-count">
+                  <a-input-number v-model:value="row.count" size="small" :min="1" :max="20" :disabled="!row.checked" />
+                </span>
+              </div>
+            </template>
             <a-empty
               v-if="!visibleMatrix.length"
               :image="Empty.PRESENTED_IMAGE_SIMPLE"
@@ -346,6 +353,7 @@ const loadStrategies = async () => {
       id: s.id,
       name: s.name,
       description: s.description ?? '',
+      goal: s.goal ?? null,
       checked: false,
       bound: Array.isArray(s.bound_product_ids) ? s.bound_product_ids : [],
       direction: s.content_directions?.[0]?.name ?? null,
@@ -371,6 +379,18 @@ const visibleMatrix = computed(() => {
       (!q || r.name.toLowerCase().includes(q) || (r.description ?? '').toLowerCase().includes(q)) &&
       (!pid || !r.bound.length || r.bound.includes(pid)),
   );
+});
+
+// 行按大方向分组展示：种草 → 转化 → 未分类（空组不渲染；勾选状态仍在 matrix 上不受影响）
+const groupedMatrix = computed(() => {
+  const defs = [
+    { key: '种草', label: '种草', dot: 'grass' },
+    { key: '转化', label: '转化', dot: 'convert' },
+    { key: '未分类', label: '未分类', dot: 'none' },
+  ];
+  return defs
+    .map((d) => ({ ...d, items: visibleMatrix.value.filter((r) => (r.goal ?? '未分类') === d.key) }))
+    .filter((g) => g.items.length);
 });
 
 const loadProducts = async () => {
@@ -692,6 +712,20 @@ onMounted(() => {
   border-bottom: none;
   padding: 8px 6px;
 }
+.tr-goal {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 6px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  background: #fff;
+}
+.tg-count { font-weight: 400; color: #94a3b8; }
+.tg-dot { width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; }
+.tg-dot.grass { background: #16a34a; }
+.tg-dot.convert { background: #dc2626; }
 .cs-name { font-size: 13px; color: #1e293b; font-weight: 500; }
 .cs-desc {
   font-size: 12px;

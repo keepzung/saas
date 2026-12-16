@@ -9,32 +9,38 @@
           <span class="st-title">创作策略列表</span>
           <a-button size="small" @click="load"><ReloadOutlined /> 刷新</a-button>
         </div>
-        <div class="st-grid">
-          <div class="st-card create-card" @click="openForm()">
-            <PlusOutlined class="create-icon" />
-            <div class="create-title">新建一条创作策略</div>
-            <div class="create-sub">进入分步流程配置基础要素</div>
+        <div v-for="g in strategyGroups" :key="g.key" class="st-group">
+          <div class="st-group-head">
+            <a-tag :color="g.color" class="st-goal-tag">{{ g.label }}</a-tag>
+            <span class="st-group-count">{{ g.items.length }} 条</span>
           </div>
-          <div v-for="s in list" :key="s.id" class="st-card" :class="{ disabled: !s.enabled }">
-            <div class="st-card-head">
-              <span class="st-name" :title="s.name">{{ s.name }}</span>
-              <div class="st-ops">
-                <a-switch
-                  size="small"
-                  :checked="s.enabled"
-                  @change="(v) => onToggle(s, v)"
-                />
-                <a-button type="text" size="small" @click="openForm(s)">
-                  <SettingOutlined />
-                </a-button>
-              </div>
+          <div class="st-grid">
+            <div v-if="g.first" class="st-card create-card" @click="openForm()">
+              <PlusOutlined class="create-icon" />
+              <div class="create-title">新建一条创作策略</div>
+              <div class="create-sub">进入分步流程配置基础要素</div>
             </div>
-            <div class="st-desc">{{ s.description }}</div>
-            <div class="st-meta">
-              <a-tag class="st-tag" v-if="s.content_directions.length">内容方向 {{ s.content_directions.length }}</a-tag>
-              <a-tag class="st-tag">人设 {{ s.persona.length }}</a-tag>
-              <a-tag class="st-tag">卖点 {{ s.selling_points.length }}</a-tag>
-              <a-tag class="st-tag">受众 {{ s.audience.length }}</a-tag>
+            <div v-for="s in g.items" :key="s.id" class="st-card" :class="{ disabled: !s.enabled }">
+              <div class="st-card-head">
+                <span class="st-name" :title="s.name">{{ s.name }}</span>
+                <div class="st-ops">
+                  <a-switch
+                    size="small"
+                    :checked="s.enabled"
+                    @change="(v) => onToggle(s, v)"
+                  />
+                  <a-button type="text" size="small" @click="openForm(s)">
+                    <SettingOutlined />
+                  </a-button>
+                </div>
+              </div>
+              <div class="st-desc">{{ s.description }}</div>
+              <div class="st-meta">
+                <a-tag class="st-tag" v-if="s.content_directions.length">内容方向 {{ s.content_directions.length }}</a-tag>
+                <a-tag class="st-tag">人设 {{ s.persona.length }}</a-tag>
+                <a-tag class="st-tag">卖点 {{ s.selling_points.length }}</a-tag>
+                <a-tag class="st-tag">受众 {{ s.audience.length }}</a-tag>
+              </div>
             </div>
           </div>
         </div>
@@ -78,6 +84,13 @@
         </a-form-item>
         <a-form-item label="策略描述">
           <a-textarea v-model:value="form.description" :rows="3" placeholder="一句话描述这个策略面向什么客户、讲什么重点" />
+        </a-form-item>
+        <a-form-item label="笔记目标（大方向标签，写作页按此分组）">
+          <a-radio-group v-model:value="form.goal">
+            <a-radio-button value="种草">🌱 种草</a-radio-button>
+            <a-radio-button value="转化">🎯 转化</a-radio-button>
+            <a-radio-button :value="null">未分类</a-radio-button>
+          </a-radio-group>
         </a-form-item>
         <a-form-item label="策略类型">
           <a-radio-group v-model:value="form.mode">
@@ -248,6 +261,7 @@ const emptyForm = () => ({
   id: null,
   name: '',
   description: '',
+  goal: null,
   prompt: '',
   mode: 'open',
   format_text: '',
@@ -370,12 +384,29 @@ const load = async () => {
   list.value = data?.list ?? [];
 };
 
+// 按大方向分组：种草 → 转化 → 未分类（空组不渲染；卡片顺序保持原 sort）
+const strategyGroups = computed(() => {
+  const defs = [
+    { key: '种草', label: '种草', color: 'green' },
+    { key: '转化', label: '转化', color: 'red' },
+    { key: '未分类', label: '未分类', color: 'default' },
+  ];
+  return defs
+    .map((d, i) => ({
+      ...d,
+      items: list.value.filter((s) => (s.goal ?? '未分类') === d.key),
+    }))
+    .filter((g) => g.items.length)
+    .map((g, i) => ({ ...g, first: i === 0 }));
+});
+
 const openForm = (s) => {
   form.value = s
     ? {
         id: s.id,
         name: s.name,
         description: s.description ?? '',
+        goal: s.goal ?? null,
         prompt: s.prompt ?? '',
         mode: s.mode ?? 'open',
         format_text: s.format_text ?? '',
@@ -489,6 +520,28 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 14px;
+}
+
+.st-group {
+  margin-bottom: 18px;
+}
+
+.st-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.st-goal-tag {
+  font-size: 14px;
+  font-weight: 600;
+  padding: 1px 12px;
+}
+
+.st-group-count {
+  color: #64748b;
+  font-size: 12px;
 }
 
 .st-title {

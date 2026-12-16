@@ -37,19 +37,26 @@
         <div class="two-col">
           <div class="col-card">
             <div class="col-head"><BulbOutlined /> 创作策略 ({{ applicableStrategies.length }})</div>
-            <div
-              v-for="s in applicableStrategies"
-              :key="s.id"
-              class="strategy-item"
-              :class="{ selected: s.id === strategyId, disabled: !s.enabled }"
-              @click="s.enabled && (strategyId = s.id)"
-            >
-              <div class="si-name">
-                {{ s.name }}
-                <CheckOutlined v-if="s.id === strategyId" class="si-check" />
+            <template v-for="g in strategyGroups" :key="g.key">
+              <div class="sg-head">
+                <span class="sg-dot" :class="g.key" />
+                {{ g.label }}
+                <span class="sg-count">{{ g.items.length }}</span>
               </div>
-              <div class="si-desc">{{ s.description }}</div>
-            </div>
+              <div
+                v-for="s in g.items"
+                :key="s.id"
+                class="strategy-item"
+                :class="{ selected: s.id === strategyId, disabled: !s.enabled }"
+                @click="s.enabled && (strategyId = s.id)"
+              >
+                <div class="si-name">
+                  {{ s.name }}
+                  <CheckOutlined v-if="s.id === strategyId" class="si-check" />
+                </div>
+                <div class="si-desc">{{ s.description }}</div>
+              </div>
+            </template>
             <a-empty v-if="!applicableStrategies.length" :image="Empty.PRESENTED_IMAGE_SIMPLE" description="该产品暂无适用创作策略，请到「创作策略Pro」新建或绑定该产品" />
           </div>
           <div class="col-card">
@@ -504,6 +511,17 @@ const applicableStrategies = computed(() => {
     const bp = Array.isArray(s.bound_product_ids) ? s.bound_product_ids : [];
     return !bp.length || bp.includes(pid);
   });
+});
+// 创作策略按大方向分组：种草 → 转化 → 未分类（空组不渲染）
+const strategyGroups = computed(() => {
+  const defs = [
+    { key: '种草', label: '种草' },
+    { key: '转化', label: '转化' },
+    { key: '未分类', label: '未分类' },
+  ];
+  return defs
+    .map((d) => ({ ...d, items: applicableStrategies.value.filter((s) => (s.goal ?? '未分类') === d.key) }))
+    .filter((g) => g.items.length);
 });
 const currentStrategy = computed(() => strategies.value.find((x) => x.id === strategyId.value));
 const orchestrationHint = computed(() => {
@@ -1067,6 +1085,38 @@ onMounted(async () => {
   padding: 14px;
   max-height: 380px;
   overflow: auto;
+}
+
+.sg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  margin: 10px 0 4px;
+}
+.sg-head:first-of-type {
+  margin-top: 0;
+}
+.sg-count {
+  font-weight: 400;
+  color: #94a3b8;
+}
+.sg-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #cbd5e1;
+}
+.sg-dot.种草 {
+  background: #16a34a;
+}
+.sg-dot.转化 {
+  background: #dc2626;
+}
+.sg-dot.未分类 {
+  background: #cbd5e1;
 }
 
 .col-head {

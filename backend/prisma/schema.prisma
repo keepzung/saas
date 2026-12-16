@@ -1146,6 +1146,8 @@ model WritingStrategy {
   name              String
   description       String?  @db.Text
   prompt            String?  @db.Text
+  // 大方向标签：种草 | 转化（null=未分类）；写作页/管理页按此分组
+  goal              String?
   mode              String   @default("open")
   formatText        String?  @db.Text
   sampleNotes       Json? // 仿写范文 [{title, content}]：生成时注入提示词，模仿结构/语气、禁抄内容

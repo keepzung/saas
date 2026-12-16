@@ -37,16 +37,19 @@
       <a-select v-model:value="productId" style="width: 100%" :options="productOptions" size="large" />
       <div class="sec-label">选择一个创作策略</div>
       <div class="st-list">
-        <div
-          v-for="s in strategies"
-          :key="s.id"
-          class="st-item"
-          :class="{ selected: s.id === strategyId }"
-          @click="s.enabled && (strategyId = s.id)"
-        >
-          <div class="st-name">{{ s.name }}</div>
-          <div class="st-desc">{{ s.description }}</div>
-        </div>
+        <template v-for="g in strategyGroups" :key="g.key">
+          <div class="st-group-label">{{ g.label }} {{ g.items.length }}</div>
+          <div
+            v-for="s in g.items"
+            :key="s.id"
+            class="st-item"
+            :class="{ selected: s.id === strategyId }"
+            @click="s.enabled && (strategyId = s.id)"
+          >
+            <div class="st-name">{{ s.name }}</div>
+            <div class="st-desc">{{ s.description }}</div>
+          </div>
+        </template>
       </div>
       <a-button type="primary" block size="large" class="go-btn" :loading="generating" @click="generate">
         开始生成
@@ -182,6 +185,17 @@ const productOptions = ref([]);
 const productId = ref(null);
 const strategies = ref([]);
 const strategyId = ref(null);
+// 策略按大方向分组：种草 → 转化 → 未分类（空组不渲染）
+const strategyGroups = computed(() => {
+  const defs = [
+    { key: '种草', label: '🌱 种草' },
+    { key: '转化', label: '🎯 转化' },
+    { key: '未分类', label: '策略' },
+  ];
+  return defs
+    .map((d) => ({ ...d, items: strategies.value.filter((s) => (s.goal ?? '未分类') === d.key) }))
+    .filter((g) => g.items.length);
+});
 const generating = ref(false);
 const matching = ref(false);
 const publishing = ref(false);
@@ -549,6 +563,13 @@ onMounted(async () => {
   padding: 12px;
   margin-bottom: 8px;
   border: 1.5px solid transparent;
+}
+
+.st-group-label {
+  margin: 10px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
 }
 
 .st-item.selected {

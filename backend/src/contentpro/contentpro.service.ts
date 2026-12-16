@@ -252,6 +252,7 @@ export class ContentproService {
         id: s.id,
         name: s.name,
         description: s.description,
+        goal: s.goal ?? null,
         persona: (s.persona as unknown as string[]) ?? [],
         selling_points: (s.sellingPoints as unknown as string[]) ?? [],
         audience: (s.audience as unknown as string[]) ?? [],
@@ -273,12 +274,19 @@ export class ContentproService {
     };
   }
 
+  // 大方向标签归一：种草/转化，其余值一律按未分类(null)处理
+  private static normGoal(v: unknown): string | null {
+    const s = String(v ?? '').trim();
+    return s === '种草' || s === '转化' ? s : null;
+  }
+
   async createStrategy(brandId: number, dto: Record<string, unknown>, userId: number) {
     return this.prisma.writingStrategy.create({
       data: {
         brandId,
         name: String(dto.name),
         description: (dto.description as string) ?? null,
+        goal: ContentproService.normGoal(dto.goal),
         persona: (dto.persona as string[]) ?? [],
         sellingPoints: (dto.selling_points as string[]) ?? (dto.sellingPoints as string[]) ?? [],
         audience: (dto.audience as string[]) ?? [],
@@ -304,6 +312,7 @@ export class ContentproService {
     const data: Prisma.WritingStrategyUpdateInput = {};
     if (dto.name !== undefined) data.name = String(dto.name);
     if (dto.description !== undefined) data.description = String(dto.description);
+    if (dto.goal !== undefined) data.goal = ContentproService.normGoal(dto.goal);
     if (dto.persona !== undefined) data.persona = dto.persona as string[];
     if (dto.selling_points !== undefined || dto.sellingPoints !== undefined) {
       data.sellingPoints = (dto.selling_points ?? dto.sellingPoints) as string[];
