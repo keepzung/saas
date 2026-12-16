@@ -901,6 +901,8 @@ model PartnerPushNote {
   // UID 核对判定：平台挂的 noteId 已从组织视图消失（KOS 删帖）且无重发替代；
   // 48h 内新笔记跳过判定（视图收录延迟保护），页面显示「已删除」不再挂死链
   isDead           Boolean  @default(false)
+  // 标死来源：walk=走查行断流(L3/L4, 笔记复活可自愈撤标) / probe=XHS直连探活(302→/404, 权威, 走查自愈不撤销)
+  deadBy           String?
   rawJson           Json?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt

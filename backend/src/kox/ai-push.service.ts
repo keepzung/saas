@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { withXhsProxy } from '../common/xhs-fetch';
 
 const BASE = 'https://partner.xiaohongshu.com';
 const UA =
@@ -188,16 +189,30 @@ export class AiPushService {
     let upserted = 0;
     // 排除名单（如全国账户）：这些账号的推送不纳入 AI 笔记分析
     const exclude = new Set(config.excludeKosUserIds ?? []);
+    // 现存行（noteId 变更检测：平台把素材改挂到新笔记时，旧判死标记不带到新笔记）
+    const existingByMaterial = new Map(
+      (
+        await this.prisma.partnerPushNote.findMany({
+          where: { brandId },
+          select: { materialId: true, noteId: true, isDead: true },
+        })
+      ).map((e) => [e.materialId, e]),
+    );
     for (const raw of rows) {
       const n = this.normalize(brandId, raw);
       if (!n.materialId) continue; // 无唯一标识的行跳过
       // 接口的 creatorName 参数实测不生效（返回代理商全量素材），本地按目标创建人过滤
       if (config.creatorName && n.creatorName !== config.creatorName) continue;
       if (n.kosUserId && exclude.has(n.kosUserId)) continue;
+      const prev = existingByMaterial.get(n.materialId);
+      const payload =
+        prev?.isDead && prev.noteId && prev.noteId !== n.noteId
+          ? { ...n, isDead: false, deadBy: null }
+          : n;
       await this.prisma.partnerPushNote.upsert({
         where: { brandId_materialId: { brandId, materialId: n.materialId } },
         create: n,
-        update: n,
+        update: payload,
       });
       upserted += 1;
     }
@@ -263,18 +278,24 @@ export class AiPushService {
    *  KOS 删除笔记后，partner 素材推送行永远停留在「发布成功」、我们的 KoxNote 表也只增不删，
    *  平台侧没有任何删除标记可拉，唯一权威信号 = 笔记从聚光「商业内容管理」列表消失：
    *  KoxContentNoteDaily 是每日走查逐笔记单日行（顶部约 3000 篇、按发布时间倒序），
-   *  活笔记每个采集日都会新增一行，删帖后立即断流。分两层处理：
+   *  活笔记每个采集日都会新增一行，删帖后立即断流。分三层处理：
    *  L4（有走查行的笔记）：最后被走到日与最新采集日差 ≥2 天、账号当日仍被走查、
    *      发布 ≤20 天（走查窗口内）→ 标 isDead；差 =0 → 活（并撤历史误标，笔记复活自动恢复）。
    *  L1~L3（noteId 从未进 KoxNote 的）：KOS 删帖重发产生新 UID，partner 行仍挂旧 UID（死链 404）。
    *      L1 同账号+归一化标题精确匹配（重发未改标题）→ 取最新为活笔记；
    *      L2 同账号+归一化标题前 10 字重合（重发微调了标题）→ 取最新且未被其他素材占用；
    *      L3 都找不到且原 UID 已不在该账号视图 → 标 isDead（页面显示「已删除」，不再挂死链）。
+   *  L5（XHS 直连探活，2026-12-16）：聚光列表对个别已删笔记会继续保留 0 曝光行（实测 12-14 发布
+   *      的笔记 XHS 已 302→/404，但走查行连续 2 天仍在），行断流信号对此失明。
+   *      对「走查行仍在 + 累计曝光=0 + 发布满 48h」的疑点笔记，以及 gap≥1（L4 判据不足等待期）
+   *      的笔记，用 PlatformSession 的 XHS 会话（家宽代理出口）直接打开笔记页复检：
+   *      302→/404 errorCode=-510xxx = 已删（标 isDead+deadBy=probe，走查自愈不再撤销）；
+   *      200 = 活（清 probe 误标）。会话缺失/跳登录 → 放弃本轮探活（宁可不判不误标）。
    *  保护期：noteId 时间戳在 48h 内的新笔记跳过 L3 死链判定（视图收录有 1~2 天延迟，防误判）。 */
   private async reconcileUids(brandId: number): Promise<{ checked: number; fixed: number; dead: number }> {
     const rows = await this.prisma.partnerPushNote.findMany({
       where: { brandId, noteId: { not: null } },
-      select: { id: true, materialId: true, noteId: true, title: true, kosUserId: true, isDead: true },
+      select: { id: true, materialId: true, noteId: true, title: true, kosUserId: true, isDead: true, deadBy: true },
     });
     if (!rows.length) return { checked: 0, fixed: 0, dead: 0 };
     const kosIds = [...new Set(rows.map((r) => r.kosUserId).filter(Boolean))] as string[];
@@ -284,6 +305,8 @@ export class AiPushService {
         noteId: true,
         title: true,
         publishTime: true,
+        exposure: true,
+        noteUrl: true,
         account: { select: { authorId: true } },
       },
     });
@@ -360,6 +383,9 @@ export class AiPushService {
     let fixed = 0;
     let dead = 0;
     const takenNoteIds = new Set(rows.map((r) => r.noteId!)); // 防两个素材绑到同一篇笔记
+    // L5 探活候选（走查信号判不了/判不足的疑点，循环里收集，结束后复检）
+    const probeCandidates: { row: (typeof rows)[number]; noteUrl: string; why: string }[] = [];
+    const koxById = new Map(notes.map((k) => [k.noteId, k]));
     for (const r of rows) {
       const acc = byAcc.get(r.kosUserId ?? '');
       // L4 列表消失判定：有走查行的笔记（已收割进 KoxNote 后 KOS 再删，L1~L3 对此失明——表里行还在）
@@ -368,11 +394,26 @@ export class AiPushService {
         if (!dailyHealthy) continue; // 当日走查失败/半量：不判不撤
         const gap = Math.floor((latestDay.getTime() - last.getTime()) / DAY_MS);
         if (gap <= 0) {
-          // 最近采集日仍在商业内容列表 = 活笔记；清历史误标（误标自愈）
-          if (r.isDead) {
+          // 最近采集日仍在商业内容列表 = 活笔记；清历史误标（误标自愈，probe 权威标死除外）
+          if (r.isDead && r.deadBy !== 'probe') {
             await this.prisma.partnerPushNote
-              .update({ where: { id: r.id }, data: { isDead: false } })
+              .update({ where: { id: r.id }, data: { isDead: false, deadBy: null } })
               .catch(() => undefined);
+          }
+          // 走查行仍在但累计曝光=0 且发布满48h = 疑点（列表可能保留已删笔记的0曝光行），L5 探活复核
+          const k = koxById.get(r.noteId!);
+          const publishedAt = pubAtByNote.get(r.noteId!) ?? 0;
+          if (
+            !r.isDead &&
+            k?.noteUrl &&
+            publishedAt > 0 &&
+            Date.now() - publishedAt >= DEAD_GRACE_MS &&
+            !(k.exposure ?? 0)
+          ) {
+            probeCandidates.push({ row: r, noteUrl: k.noteUrl, why: '走查行仍在但曝光0' });
+          } else if (r.isDead && r.deadBy === 'probe' && k?.noteUrl) {
+            // probe 标死复检（防误标自愈：XHS 打开 200 即撤标）
+            probeCandidates.push({ row: r, noteUrl: k.noteUrl, why: 'probe标死复检' });
           }
           continue;
         }
@@ -381,7 +422,7 @@ export class AiPushService {
         if (gap >= 2 && inWindow && coveredAccIds.has(r.kosUserId!)) {
           // 连续≥2个采集日未出现在列表（账号当日仍被走查、笔记在走查窗口内）= 已删除
           if (!r.isDead) {
-            await this.prisma.partnerPushNote.update({ where: { id: r.id }, data: { isDead: true } });
+            await this.prisma.partnerPushNote.update({ where: { id: r.id }, data: { isDead: true, deadBy: 'walk' } });
             dead += 1;
             this.logger.log(
               `列表消失标死 material=${r.materialId} "${(r.title ?? '').slice(0, 24)}" ${r.noteId}（连续${gap}个采集日未在商业内容列表，KOS 删帖）`,
@@ -389,14 +430,21 @@ export class AiPushService {
           }
           continue; // 已标死的维持现状
         }
+        // gap≥1 判据不足：L5 直连探活可提前定性（活→安心等回列表，死→立即标死）
+        const k = koxById.get(r.noteId!);
+        if (inWindow && coveredAccIds.has(r.kosUserId!) && !r.isDead && k?.noteUrl) {
+          probeCandidates.push({ row: r, noteUrl: k.noteUrl, why: `走查行断流${gap}天` });
+        }
         continue; // gap=1 判据不足：本轮不标不撤，等下一轮
       }
       if (!acc || !acc.ids.size) continue; // 账号不在监测视图范围：无法判定，保持平台 UID
       if (acc.ids.has(r.noteId!)) {
-        // 平台 UID 在视图里且无走查行（走查通道启用前的老笔记）= 活笔记；清掉历史误标的 dead
-        await this.prisma.partnerPushNote
-          .update({ where: { id: r.id }, data: { isDead: false } })
-          .catch(() => undefined);
+        // 平台 UID 在视图里且无走查行（走查通道启用前的老笔记）= 活笔记；清掉历史误标的 dead（probe 除外）
+        if (r.isDead && r.deadBy !== 'probe') {
+          await this.prisma.partnerPushNote
+            .update({ where: { id: r.id }, data: { isDead: false, deadBy: null } })
+            .catch(() => undefined);
+        }
         continue;
       }
       // 平台 UID 不在视图：先尝试找回重发版
@@ -421,7 +469,7 @@ export class AiPushService {
       if (best) {
         await this.prisma.partnerPushNote.update({
           where: { id: r.id },
-          data: { noteId: best.noteId, isDead: false },
+          data: { noteId: best.noteId, isDead: false, deadBy: null },
         });
         takenNoteIds.add(best.noteId);
         fixed += 1;
@@ -433,13 +481,93 @@ export class AiPushService {
       // L3 找不到替代：新笔记在视图收录保护期内则不动（无法判定），否则标已删除
       const age = Date.now() - noteTime(r.noteId!);
       if (age < DEAD_GRACE_MS) continue;
-      await this.prisma.partnerPushNote.update({ where: { id: r.id }, data: { isDead: true } });
+      await this.prisma.partnerPushNote.update({ where: { id: r.id }, data: { isDead: true, deadBy: 'walk' } });
       dead += 1;
       this.logger.log(
         `UID核对标死 material=${r.materialId} "${(r.title ?? '').slice(0, 24)}" ${r.noteId}（视图已无此笔记且无重发替代）`,
       );
     }
+
+    // ── L5 XHS 直连探活（见方法头注释）：走查信号判不了/判不足的疑点，直接打开笔记页定性 ──
+    if (probeCandidates.length) {
+      const probed = await this.probeXhsLiveness(probeCandidates);
+      dead += probed.dead;
+    }
     return { checked: rows.length, fixed, dead };
+  }
+
+  /** L5 探活执行：PlatformSession 的 XHS 会话（家宽代理出口）逐条打开笔记页。
+   *  200=活（probe 误标撤除）；302→Location 含 /404 = 已删（标 isDead+deadBy=probe）；
+   *  302→/login|/passport = 会话失效，立即中止本轮（宁可不判，不误标）。
+   *  每轮上限 15 条 + 2.5s 间隔，防风控。 */
+  private async probeXhsLiveness(
+    candidates: { row: { id: number; materialId: string; title: string | null; noteId: string | null; isDead: boolean; deadBy: string | null }; noteUrl: string; why: string }[],
+  ): Promise<{ dead: number }> {
+    let cookie: string | null = null;
+    try {
+      const sess = await this.prisma.platformSession.findUnique({
+        where: { platform_label: { platform: 'xhs', label: '默认' } },
+        select: { status: true, storageState: true },
+      });
+      const st = sess?.storageState as { cookies?: { name?: string; value?: string }[] } | null;
+      if (sess?.status === 'active' && st?.cookies?.length) {
+        cookie = st.cookies.filter((c) => c.name && c.value).map((c) => `${c.name}=${c.value}`).join('; ');
+      }
+    } catch {
+      cookie = null;
+    }
+    if (!cookie) {
+      this.logger.warn(`L5探活跳过：无可用 xhs 会话（候选 ${candidates.length} 条留待走查信号判定）`);
+      return { dead: 0 };
+    }
+
+    let dead = 0;
+    let sessionDead = false;
+    for (const cand of candidates.slice(0, 15)) {
+      if (sessionDead) break;
+      let verdict: 'alive' | 'dead' | 'unknown' = 'unknown';
+      try {
+        const res = (await fetch(cand.noteUrl, withXhsProxy(cand.noteUrl, {
+          redirect: 'manual',
+          signal: AbortSignal.timeout(15000),
+          headers: {
+            'User-Agent': UA,
+            Cookie: cookie,
+            Referer: 'https://www.xiaohongshu.com/',
+            'Accept-Language': 'zh-CN,zh;q=0.9',
+          },
+        }) as Parameters<typeof fetch>[1])) as Response;
+        const location = res.headers.get('location') ?? '';
+        if (res.status === 200) verdict = 'alive';
+        else if (res.status >= 300 && res.status < 400) {
+          if (location.includes('/404')) verdict = 'dead';
+          else if (/\/(login|passport)/i.test(location)) {
+            sessionDead = true; // 会话失效：中止本轮，避免批量误判
+            this.logger.warn(`L5探活中止：XHS 会话已失效（跳登录）`);
+            break;
+          }
+        }
+      } catch {
+        verdict = 'unknown';
+      }
+      const r = cand.row;
+      if (verdict === 'dead' && !r.isDead) {
+        await this.prisma.partnerPushNote
+          .update({ where: { id: r.id }, data: { isDead: true, deadBy: 'probe' } })
+          .catch(() => undefined);
+        dead += 1;
+        this.logger.log(
+          `XHS探活标死 material=${r.materialId} "${(r.title ?? '').slice(0, 24)}" ${r.noteId}（${cand.why}；笔记页 404）`,
+        );
+      } else if (verdict === 'alive' && r.isDead && r.deadBy === 'probe') {
+        await this.prisma.partnerPushNote
+          .update({ where: { id: r.id }, data: { isDead: false, deadBy: null } })
+          .catch(() => undefined);
+        this.logger.log(`XHS探活撤标 material=${r.materialId} ${r.noteId}（笔记页可正常打开，${cand.why}）`);
+      }
+      await new Promise((ok) => setTimeout(ok, 2500));
+    }
+    return { dead };
   }
 
   /** 同步失败留痕（session-watch 据此告警；成功同步会清掉 lastError） */
