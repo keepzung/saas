@@ -510,8 +510,9 @@ export class AiService {
   }
 
   /** 策略规划表「笔记选题/细分人群」两列 → 正文末尾话题标签（确定性追加，不依赖 LLM 自觉）：
-   *  - 人群清洗：去 ①②③… 序号前缀（规划表人群列的分行前缀）；tag 内空格去除防断签
-   *  - 幂等：正文已含同款 #tag 则跳过；两列都空则原样返回
+   *  - 人群清洗：去 ①②③… 序号前缀（规划表人群列的分行前缀）；tag 内空格去除防断签（XHS 话题无空格惯例）
+   *  - 幂等：正文扁平化（去空格）后已含同款 #标签本体则跳过（兼容 LLM 自己带出的带空格变体）；
+   *    两列都空则原样返回
    *  - 追加在敏感词替换之后，合规映射不会误伤标签 */
   private appendStrategyTags(
     result: GenerateResult,
@@ -523,10 +524,11 @@ export class AiService {
         .replace(/^[①②③④⑤⑥⑦⑧⑨⑩⑪⑫]/, '')
         .replace(/\s+/g, '')
         .trim();
+    const flat = result.content.replace(/\s+/g, '');
     const tags = [
       ...(topic ? [`#${cleanTag(topic)}`] : []),
-      ...audience.slice(0, 3).map((a) => `#${cleanTag(a)}`).filter((t) => t.length > 1),
-    ].filter((t, i, arr) => t.length > 1 && arr.indexOf(t) === i && !result.content.includes(t));
+      ...audience.slice(0, 3).map((a) => `#${cleanTag(a)}`),
+    ].filter((t, i, arr) => t.length > 1 && arr.indexOf(t) === i && !flat.includes(t));
     if (!tags.length) return result;
     const sep = result.content.endsWith('\n') ? '' : '\n';
     return { ...result, content: `${result.content}${sep}${tags.join(' ')}` };
