@@ -26,7 +26,17 @@ if (fs.existsSync(envPath)) {
 const DRY_RUN = process.argv.includes('--dry-run');
 const BRAND_ID = 12;
 const ROLE_KEY = 'agency_executive'; // MANAGER(项目管理员) 在工作区的角色键
-const PHONES = ['13551284565', '18349288416', '13348900747'];
+const PHONES = [
+  '13551284565', // 张译文
+  '18349288416', // 王雅
+  '13348900747', // Neil
+  // 12-16 批次（用户点名开项目管理员：录入写作策略、生产笔记）
+  '18111262003', // 陈事画（原 brand12 kos_operator → 重建为 agency_executive）
+  '15213048409', // 黄偲维
+  '18380434975', // 明旭
+  '18981974896', // 陈心悦
+  '19577205380', // 陈竑遐
+];
 const PASSWORD = (process.argv.find((a) => a.startsWith('--password=')) || '').split('=')[1] || 'MKT2026!';
 
 const sha1 = (s) => require('crypto').createHash('sha1').update(s).digest('hex');
