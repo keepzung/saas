@@ -204,23 +204,33 @@ export class AiService {
     opts?: { brandId?: number; useContentOverride?: boolean },
   ): Promise<T> {
     const cfg = this.resolveLlm(opts?.brandId, Boolean(opts?.useContentOverride));
+    // 单枪 45s 超时 + 429/超时退避重试（glm-4.7-flash 限流日实测：立即重撞只会继续 429）
     const call = async (strict: boolean): Promise<string> => {
-      const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${cfg.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: cfg.model,
-          messages: [
-            { role: 'system', content: strict ? system + ' 再次强调：只输出一个合法 JSON 对象，所有字符串值使用双引号，不得使用反引号/模板字符串/Markdown 代码块。' : system },
-            { role: 'user', content: user },
-          ],
-          temperature,
-          ...(maxTokens ? { max_tokens: maxTokens } : {}),
-          ...(cfg.disableThinking ? { thinking: { type: 'disabled' } } : {}),
-        }),
+      const fetchOnce = () =>
+        fetch(`${cfg.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${cfg.apiKey}`,
+          },
+          body: JSON.stringify({
+            model: cfg.model,
+            messages: [
+              { role: 'system', content: strict ? system + ' 再次强调：只输出一个合法 JSON 对象，所有字符串值使用双引号，不得使用反引号/模板字符串/Markdown 代码块。' : system },
+              { role: 'user', content: user },
+            ],
+            temperature,
+            ...(maxTokens ? { max_tokens: maxTokens } : {}),
+            ...(cfg.disableThinking ? { thinking: { type: 'disabled' } } : {}),
+          }),
+          signal: AbortSignal.timeout(45_000),
+        });
+      const res = await fetchOnce().catch(async (e) => {
+        const msg = String((e as Error)?.message ?? e);
+        if (!/http 429|1305|访问量过大|TimeoutError|aborted/i.test(msg)) throw e;
+        this.logger.warn(`chatJson 限流/超时，退避 5s 重试一次: ${msg.slice(0, 120)}`);
+        await new Promise((ok) => setTimeout(ok, 5000));
+        return fetchOnce();
       });
       if (!res.ok) {
         const detail = await res.text().catch(() => '');
@@ -731,6 +741,11 @@ export class AiService {
     }
 
     const cfg = this.resolveLlm(ctx.brandId, true);
+    // 单枪超时：LLM 网关过载时常把连接挂住（前端要干等 3 分钟 axios 超时），45s 封顶快速失败进重试
+    const LLM_SHOT_TIMEOUT_MS = 45_000;
+    // 429/网关过载退避：立即重撞只会继续 429，等一个限流窗口再打（glm-4.7-flash 预审通道实测）
+    const RATE_LIMIT_RE = /http 429|1305|访问量过大/i;
+    const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
     const requestOnce = async (extraCorrection?: string) => {
       const messages = [
         { role: 'system', content: sys.join('\n') },
@@ -748,6 +763,7 @@ export class AiService {
           temperature: ctx.sampleNotes?.length ? 0.7 : 0.8,
           ...(cfg.disableThinking ? { thinking: { type: 'disabled' } } : {}),
         }),
+        signal: AbortSignal.timeout(LLM_SHOT_TIMEOUT_MS),
       });
       if (!res.ok) {
         const detail = await res.text().catch(() => '');
@@ -758,8 +774,21 @@ export class AiService {
       };
       return this.parseLlmJson(j.choices?.[0]?.message?.content ?? '');
     };
-
-    let parsed = await requestOnce();
+    // 主枪 + 限流退避重试 + 解析失败 strict 补枪（豆包 turbo 偶发空返/栅栏包裹，双枪救回率显著）
+    const shot = async (extra?: string): Promise<Awaited<ReturnType<typeof requestOnce>>> => {
+      try {
+        return await requestOnce(extra);
+      } catch (e) {
+        const msg = String((e as Error)?.message ?? e);
+        if (!RATE_LIMIT_RE.test(msg) && !/TimeoutError|aborted/i.test(msg)) throw e;
+        this.logger.warn(`LLM 限流/超时，退避 5s 重试一次: ${msg.slice(0, 120)}`);
+        await sleep(5000);
+        return await requestOnce(extra);
+      }
+    };
+    let parsed = await shot();
+    // strict 补枪不再退避（最坏耗时控制在 ~140s 内，不顶破前端 180s axios 超时）
+    if (!parsed) parsed = await requestOnce('【硬性纠正】上一次输出无法解析为 JSON。只输出一个合法 JSON 对象（{"titles":[...],"content":"...","tags":[...]}），全部双引号，不要 Markdown 代码块、不要反引号、不要任何 JSON 以外的文字。');
     if (!parsed) throw new Error('LLM 输出解析失败');
     // 命中开场身份自述（如「作为特斯拉门店的小姐姐」）时立即定向重写一次；若仍命中则保留原稿避免无卖点策略炸回退
     if (IDENTITY_INTRO_RE.test(parsed.content.slice(0, 100))) {
