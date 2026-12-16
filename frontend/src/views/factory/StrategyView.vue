@@ -92,6 +92,9 @@
             <a-radio-button :value="null">未分类</a-radio-button>
           </a-radio-group>
         </a-form-item>
+        <a-form-item label="笔记选题（生成时以 #选题 话题自动附到笔记末尾）">
+          <a-input v-model:value="form.topic" :maxlength="30" placeholder="如：model Y颜色互动 / 12月价格与国补落地价" />
+        </a-form-item>
         <a-form-item label="策略类型">
           <a-radio-group v-model:value="form.mode">
             <a-radio value="open">开放式写作（素人/KOC/矩阵号，随机性高）</a-radio>
@@ -262,6 +265,7 @@ const emptyForm = () => ({
   name: '',
   description: '',
   goal: null,
+  topic: '',
   prompt: '',
   mode: 'open',
   format_text: '',
@@ -407,6 +411,7 @@ const openForm = (s) => {
         name: s.name,
         description: s.description ?? '',
         goal: s.goal ?? null,
+        topic: s.topic ?? '',
         prompt: s.prompt ?? '',
         mode: s.mode ?? 'open',
         format_text: s.format_text ?? '',

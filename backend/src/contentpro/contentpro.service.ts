@@ -253,6 +253,7 @@ export class ContentproService {
         name: s.name,
         description: s.description,
         goal: s.goal ?? null,
+        topic: s.topic ?? null,
         persona: (s.persona as unknown as string[]) ?? [],
         selling_points: (s.sellingPoints as unknown as string[]) ?? [],
         audience: (s.audience as unknown as string[]) ?? [],
@@ -287,6 +288,7 @@ export class ContentproService {
         name: String(dto.name),
         description: (dto.description as string) ?? null,
         goal: ContentproService.normGoal(dto.goal),
+        topic: String(dto.topic ?? '').trim() || null,
         persona: (dto.persona as string[]) ?? [],
         sellingPoints: (dto.selling_points as string[]) ?? (dto.sellingPoints as string[]) ?? [],
         audience: (dto.audience as string[]) ?? [],
@@ -313,6 +315,7 @@ export class ContentproService {
     if (dto.name !== undefined) data.name = String(dto.name);
     if (dto.description !== undefined) data.description = String(dto.description);
     if (dto.goal !== undefined) data.goal = ContentproService.normGoal(dto.goal);
+    if (dto.topic !== undefined) data.topic = String(dto.topic ?? '').trim() || null;
     if (dto.persona !== undefined) data.persona = dto.persona as string[];
     if (dto.selling_points !== undefined || dto.sellingPoints !== undefined) {
       data.sellingPoints = (dto.selling_points ?? dto.sellingPoints) as string[];

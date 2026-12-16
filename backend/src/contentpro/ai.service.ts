@@ -403,6 +403,8 @@ export class AiService {
       content: n.content.slice(0, 900),
     }));
     const sRequiredTags = asArr(strategy?.requiredTags as unknown);
+    // 策略规划表两列 → 生成笔记文末话题标签：笔记选题（单值）+ 细分人群（audience 数组）
+    const sTopic = String((strategy as { topic?: string } | null)?.topic ?? '').trim();
     const sForbidden = String((strategy as { forbiddenText?: string } | null)?.forbiddenText ?? '').trim();
     const sTone = asArr(strategy?.tone as unknown);
     // 人设/钩子资源池：写作时由用户从池里选人设、勾钩子填入占位符（操作文档 2.2.2）
@@ -482,8 +484,9 @@ export class AiService {
             forbidden: sForbidden,
             tone: sTone,
           });
-          // 敏感词机械替换：标题+正文（话题标签豁免），在预审前执行，质检扫描看到的已是合规稿
-          return this.sanitizeResult(r, templates.replaceMapRow);
+          // 敏感词机械替换：标题+正文（话题标签豁免），在预审前执行，质检扫描看到的已是合规稿；
+          // 之后追加策略选题/人群 tag（追加在替换后，不会被合规映射误伤）
+          return this.appendStrategyTags(this.sanitizeResult(r, templates.replaceMapRow), sTopic, audience);
         } catch (e) {
           this.logger.warn(`LLM 生成失败(第${attempt}次): ${e?.message ?? e}`);
         }
@@ -503,7 +506,30 @@ export class AiService {
     if (form === 'video_script') {
       fallback.script = this.fallbackScript(productName, sellingPoints);
     }
-    return this.sanitizeResult(fallback, templates.replaceMapRow);
+    return this.appendStrategyTags(this.sanitizeResult(fallback, templates.replaceMapRow), sTopic, audience);
+  }
+
+  /** 策略规划表「笔记选题/细分人群」两列 → 正文末尾话题标签（确定性追加，不依赖 LLM 自觉）：
+   *  - 人群清洗：去 ①②③… 序号前缀（规划表人群列的分行前缀）；tag 内空格去除防断签
+   *  - 幂等：正文已含同款 #tag 则跳过；两列都空则原样返回
+   *  - 追加在敏感词替换之后，合规映射不会误伤标签 */
+  private appendStrategyTags(
+    result: GenerateResult,
+    topic: string,
+    audience: string[],
+  ): GenerateResult {
+    const cleanTag = (v: string) =>
+      String(v ?? '')
+        .replace(/^[①②③④⑤⑥⑦⑧⑨⑩⑪⑫]/, '')
+        .replace(/\s+/g, '')
+        .trim();
+    const tags = [
+      ...(topic ? [`#${cleanTag(topic)}`] : []),
+      ...audience.slice(0, 3).map((a) => `#${cleanTag(a)}`).filter((t) => t.length > 1),
+    ].filter((t, i, arr) => t.length > 1 && arr.indexOf(t) === i && !result.content.includes(t));
+    if (!tags.length) return result;
+    const sep = result.content.endsWith('\n') ? '' : '\n';
+    return { ...result, content: `${result.content}${sep}${tags.join(' ')}` };
   }
 
   // ── 敏感词机械替换：确定性映射（如 底价→D价），比 LLM 重写稳；话题标签豁免 ──
