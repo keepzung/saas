@@ -407,8 +407,11 @@ export class AiService {
       if (!fb) throw new Error('该工作区尚无产品，请先在资料库配置产品树');
       product = fb;
     }
+    // 策略归属校验：单篇链与批量链同款防越权（跨品牌传错策略会把别家的提示词/人群/tag 串进本品牌笔记）
     const strategy = input.strategyId
-      ? await this.prisma.writingStrategy.findUnique({ where: { id: input.strategyId } })
+      ? await this.prisma.writingStrategy.findFirst({
+          where: { id: input.strategyId, brandId: input.brandId },
+        })
       : null;
     const templates = await this.loadTemplates(input.brandId, product.id);
     const productName = product?.displayName ?? product?.name ?? '产品';
