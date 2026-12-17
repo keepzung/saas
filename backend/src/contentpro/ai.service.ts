@@ -120,11 +120,11 @@ export class AiService {
 
   /** OpenAI 兼容网关：智谱/DeepSeek/通义/Kimi 等仅靠环境变量切换 */
   private llmBase() {
-    return (process.env.LLM_BASE_URL ?? 'https://open.bigmodel.cn/api/paas/v4').replace(/\/+$/, '');
+    return (process.env.LLM_TEXT_BASE_URL ?? process.env.LLM_BASE_URL ?? 'https://open.bigmodel.cn/api/paas/v4').replace(/\/+$/, '');
   }
 
   private llmModel() {
-    return process.env.LLM_MODEL ?? 'glm-4-flash';
+    return process.env.LLM_TEXT_MODEL ?? process.env.LLM_MODEL ?? 'glm-4-flash';
   }
 
   /** 按工作区解析内容生成模型配置：配置 CONTENT_LLM_* 后，仅命中 CONTENT_LLM_BRAND_IDS 的工作区走独立通道（如豆包），其余与视觉/ASR 保持默认 GLM */
@@ -173,11 +173,14 @@ export class AiService {
     }
     return {
       baseUrl: this.llmBase(),
-      apiKey: (process.env.LLM_API_KEY ?? '').trim(),
+      apiKey: (process.env.LLM_TEXT_API_KEY ?? process.env.LLM_API_KEY ?? '').trim(),
       model: preview
         ? (process.env.PREVIEW_LLM_MODEL ?? '').trim() || this.llmModel()
         : this.llmModel(),
-      disableThinking: preview, // 预审是 JSON 评分任务：思考既烧 max_tokens 又拖延迟，一律关闭
+      // 关思考：预审是 JSON 评分任务（preview 恒关）；生成主链在 12-17 切 SparkHub glm_5_2 后
+      // 同为思考型模型——思考烧 max_tokens 致 content 空（"LLM 输出解析失败"主因）+拖慢出稿，
+      // 笔记写作不需要显式思考链，一并关闭；未配 LLM_TEXT_* 时对老通道保持原行为（false）
+      disableThinking: preview || Boolean((process.env.LLM_TEXT_API_KEY ?? '').trim()),
     };
   }
 
