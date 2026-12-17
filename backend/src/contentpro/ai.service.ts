@@ -137,7 +137,11 @@ export class AiService {
       .filter((n) => Number.isInteger(n) && n > 0);
   }
 
-  private resolveLlm(brandId?: number, allowContentOverride = false) {
+  /** 按工作区解析内容生成模型配置：配置 CONTENT_LLM_* 后，仅命中 CONTENT_LLM_BRAND_IDS 的工作区走独立通道（如豆包），其余与视觉/ASR 保持默认 GLM。
+   *  preview=true 时用预审专用模型（PREVIEW_LLM_MODEL，缺省回退 LLM_MODEL）并强制关思考：
+   *  预审走智谱免费池（glm-4.7-flash）时两大痛点——429 限流全天抖动 + 思考型模型把 max_tokens
+   *  烧在 reasoning 上导致 content 空/截断（"LLM 输出解析失败"的主因）。付费档+关思考双解。 */
+  private resolveLlm(brandId?: number, allowContentOverride = false, preview = false) {
     const cKey = (process.env.CONTENT_LLM_API_KEY ?? '').trim();
     const cModel = (process.env.CONTENT_LLM_MODEL ?? '').trim();
     if (allowContentOverride && cKey && cModel) {
@@ -155,18 +159,22 @@ export class AiService {
     return {
       baseUrl: this.llmBase(),
       apiKey: (process.env.LLM_API_KEY ?? '').trim(),
-      model: this.llmModel(),
-      disableThinking: false,
+      model: preview
+        ? (process.env.PREVIEW_LLM_MODEL ?? '').trim() || this.llmModel()
+        : this.llmModel(),
+      disableThinking: preview, // 预审是 JSON 评分任务：思考既烧 max_tokens 又拖延迟，一律关闭
     };
   }
 
   async health() {
     const cKey = (process.env.CONTENT_LLM_API_KEY ?? '').trim();
     const cModel = (process.env.CONTENT_LLM_MODEL ?? '').trim();
+    const previewModel = (process.env.PREVIEW_LLM_MODEL ?? '').trim();
     return {
       llm: this.enabled(),
       model: this.llmModel(),
       base_url: this.llmBase(),
+      preview_model: previewModel || null, // 预审专用模型（缺省=主链同款）
       content_override: {
         enabled: Boolean(cKey && cModel),
         model: cModel || null,
@@ -201,9 +209,9 @@ export class AiService {
     user: string,
     temperature = 0.3,
     maxTokens?: number,
-    opts?: { brandId?: number; useContentOverride?: boolean },
+    opts?: { brandId?: number; useContentOverride?: boolean; preview?: boolean },
   ): Promise<T> {
-    const cfg = this.resolveLlm(opts?.brandId, Boolean(opts?.useContentOverride));
+    const cfg = this.resolveLlm(opts?.brandId, Boolean(opts?.useContentOverride), Boolean(opts?.preview));
     // 单枪 45s 超时 + 429/超时退避重试（glm-4.7-flash 限流日实测：立即重撞只会继续 429）
     const call = async (strict: boolean): Promise<string> => {
       const fetchOnce = () =>
@@ -1019,6 +1027,7 @@ export class AiService {
         user,
         0.2,
         300,
+        { brandId: input.brandId, preview: true }, // 预审专用模型（PREVIEW_LLM_MODEL，默认关思考躲免费池限流+max_tokens被烧）
       );
       const clamp = (n: unknown) => Math.max(0, Math.min(100, Math.round(Number(n) || 0)));
       const dims = {
