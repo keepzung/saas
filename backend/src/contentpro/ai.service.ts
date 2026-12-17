@@ -138,9 +138,11 @@ export class AiService {
   }
 
   /** 按工作区解析内容生成模型配置：配置 CONTENT_LLM_* 后，仅命中 CONTENT_LLM_BRAND_IDS 的工作区走独立通道（如豆包），其余与视觉/ASR 保持默认 GLM。
-   *  preview=true 时用预审专用模型（PREVIEW_LLM_MODEL，缺省回退 LLM_MODEL）并强制关思考：
-   *  预审走智谱免费池（glm-4.7-flash）时两大痛点——429 限流全天抖动 + 思考型模型把 max_tokens
-   *  烧在 reasoning 上导致 content 空/截断（"LLM 输出解析失败"的主因）。付费档+关思考双解。 */
+   *  preview=true 时用预审专用通道（PREVIEW_LLM_*，缺省回退 LLM_*）并强制关思考：
+   *  预审链路要求高可用+稳定 JSON——历史上智谱直连免费池（glm-4.7-flash）429 限流全天抖动、
+   *  思考型模型把 max_tokens 烧在 reasoning 上导致 content 空（"LLM 输出解析失败"主因）、
+   *  付费档（glm-4.7）又烧穿账户余额（1113）。12-17 起统一切 SparkHub 网关 glm_5_2（实测5连打
+   *  零限流/JSON 全过/关思考生效），一把 key 统一走量不再单独充智谱。 */
   private resolveLlm(brandId?: number, allowContentOverride = false, preview = false) {
     const cKey = (process.env.CONTENT_LLM_API_KEY ?? '').trim();
     const cModel = (process.env.CONTENT_LLM_MODEL ?? '').trim();
@@ -153,6 +155,19 @@ export class AiService {
           apiKey: cKey,
           model: cModel,
           disableThinking: /^(1|true|yes)$/i.test((process.env.CONTENT_LLM_DISABLE_THINKING ?? '').trim()),
+        };
+      }
+    }
+    // 预审专用通道：PREVIEW_LLM_BASE_URL/KEY/MODEL 独立于生成主链（12-17 起指向 SparkHub glm_5_2）
+    if (preview) {
+      const pKey = (process.env.PREVIEW_LLM_API_KEY ?? '').trim();
+      const pModel = (process.env.PREVIEW_LLM_MODEL ?? '').trim();
+      if (pKey && pModel) {
+        return {
+          baseUrl: (process.env.PREVIEW_LLM_BASE_URL ?? this.llmBase()).replace(/\/+$/, ''),
+          apiKey: pKey,
+          model: pModel,
+          disableThinking: true, // 预审是 JSON 评分任务：思考既烧 max_tokens 又拖延迟，一律关闭
         };
       }
     }
@@ -170,11 +185,18 @@ export class AiService {
     const cKey = (process.env.CONTENT_LLM_API_KEY ?? '').trim();
     const cModel = (process.env.CONTENT_LLM_MODEL ?? '').trim();
     const previewModel = (process.env.PREVIEW_LLM_MODEL ?? '').trim();
+    const previewKey = (process.env.PREVIEW_LLM_API_KEY ?? '').trim();
     return {
       llm: this.enabled(),
       model: this.llmModel(),
       base_url: this.llmBase(),
-      preview_model: previewModel || null, // 预审专用模型（缺省=主链同款）
+      preview: previewKey && previewModel // 预审专用通道（12-17 起=SparkHub glm_5_2）
+        ? {
+            model: previewModel,
+            base_url: (process.env.PREVIEW_LLM_BASE_URL ?? this.llmBase()).replace(/\/+$/, ''),
+            dedicated: true,
+          }
+        : { model: previewModel || null, base_url: null, dedicated: false }, // 未配 KEY 时 PREVIEW_LLM_MODEL 仍沿用主链通道（关思考）
       content_override: {
         enabled: Boolean(cKey && cModel),
         model: cModel || null,
