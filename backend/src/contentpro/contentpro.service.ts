@@ -593,6 +593,14 @@ export class ContentproService {
     personaId?: number | null;
     hookIds?: number[] | null;
   }, userId?: number) {
+    // 策略归属校验（与批量链同款）：传了别家策略直接报错，不在 ai.service 里静默降级成无策略生成——
+    // 静默降级会把「看似成功但人设/卖点全错」的稿发给用户，显式 400 才好排查
+    if (input.strategyId) {
+      const owned = await this.prisma.writingStrategy.count({
+        where: { id: input.strategyId, brandId: input.brandId },
+      });
+      if (!owned) throw new BadRequestException('包含其他工作区的创作策略');
+    }
     await this.quota.assertEnough(input.brandId, 1);
     await this.quota.consume(input.brandId, 1, userId, '单篇生成');
     try {
