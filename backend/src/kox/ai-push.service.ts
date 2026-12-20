@@ -859,7 +859,7 @@ export class AiPushService {
       .filter((n) => !topic || (n.topicTags ?? []).includes(topic))
       .sort((a, b) => (b.publishTime ?? '').localeCompare(a.publishTime ?? ''));
 
-    const unpublishedList = unpublished
+    const unpublishedList = unpublishedInRange
       .map((r) => ({
         materialId: r.materialId,
         title: r.title,
