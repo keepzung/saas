@@ -709,10 +709,16 @@ export class AiPushService {
     const noteUrlOf = (r: { noteId: string | null; isDead: boolean }, k?: { noteUrl?: string | null } | null): string | null =>
       r.isDead || !r.noteId ? null : (k?.noteUrl ?? `https://www.xiaohongshu.com/explore/${r.noteId}`);
 
+    // 漏斗三卡随日期区间：已发布按发布时间过滤（与已发布列表同口径，无发布时间视为区间内）；
+    // 未发布行没有发布时间，按 createdAt 过滤（updatedAt 每次同步 upsert 都会刷新，会漂移到最近同步时间不可用）；
+    // 推送素材 = 两者之和，保持 推送 = 已发布 + 未发布 的漏斗加法
+    const publishedInRange = published.filter((r) => inRange(koxMap.get(r.noteId!)?.publishTime ?? r.publishTime));
+    const unpublishedInRange = unpublished.filter((r) => inRange(r.createdAt));
+
     const summary = {
-      pushedTotal: pushRows.length,
-      publishedCount: published.length,
-      unpublishedCount: unpublished.length,
+      pushedTotal: publishedInRange.length + unpublishedInRange.length,
+      publishedCount: publishedInRange.length,
+      unpublishedCount: unpublishedInRange.length,
       aigcCount: pushRows.filter((r) => r.productionType === 2).length,
       statusDist: Object.entries(
         published.concat(unpublished).reduce<Record<string, number>>((acc, r) => {
