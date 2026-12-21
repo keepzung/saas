@@ -333,10 +333,11 @@ export class UserService {
         select: { id: true },
       });
       if (member) throw new BadRequestException('该用户已加入当前项目，请勿重复添加');
-      // syncBrandMembers 内部会校验非超管只能分配自己所属的工作区
-      await this.syncBrandMembers(
+      // 领养=纯追加：只新增当前工作区成员行，不得触碰该用户在其他工作区的既有成员关系
+      await this.appendBrandMember(
         exists.id,
-        [{ brandId: dto.brandId, roleKey: this.brandRoleKeyOf(dto.role) }],
+        dto.brandId,
+        this.brandRoleKeyOf(dto.role),
         operatorRole,
         operatorId,
       );
@@ -361,9 +362,10 @@ export class UserService {
       select: USER_SELECT,
     });
     if (dto.brandId) {
-      await this.syncBrandMembers(
+      await this.appendBrandMember(
         user.id,
-        [{ brandId: dto.brandId, roleKey: this.brandRoleKeyOf(dto.role) }],
+        dto.brandId,
+        this.brandRoleKeyOf(dto.role),
         operatorRole,
         operatorId,
       );
@@ -413,6 +415,26 @@ export class UserService {
     }
 
     return this.prisma.user.update({ where: { id }, data, select: USER_SELECT });
+  }
+
+  /** 追加式加入单个工作区：只 create 不 delete，绝不影响用户在其他工作区的成员关系（分配权限弹窗仍走 syncBrandMembers 全量语义） */
+  private async appendBrandMember(
+    userId: number,
+    brandId: number,
+    roleKey: string,
+    operatorRole?: string,
+    operatorId?: number,
+  ) {
+    if (operatorRole && operatorRole !== 'ADMIN' && operatorId) {
+      const mine = await this.prisma.brandMember.findFirst({
+        where: { userId: operatorId, brandId },
+        select: { id: true },
+      });
+      if (!mine) throw new ForbiddenException('只能将成员加入自己所属的工作区');
+    }
+    await this.prisma.brandMember.create({ data: { brandId, userId, roleKey } });
+    // 新加入带默认菜单的工作区 → 自动补授权（幂等）
+    await this.ensureBrandDefaultModules(userId);
   }
 
   private async syncBrandMembers(
