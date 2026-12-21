@@ -326,13 +326,13 @@ export class AiService {
     return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
   }
 
-  /** 价格口径 → 生成提示词块（含到期地区禁写行）+ 错误写法对。
+  /** 价格口径 → 生成提示词块（含到期地区禁写行）+ 错误写法对 + 范围守卫用的生效地区表。
    *  无配置/空配置返回 null（不注入）；车型行按当前产品名过滤——
    *  Model Y 笔记套 Model 3 价格正是历史幻觉主因，只喂本车型的公式 */
   private buildPriceBlock(
     content: unknown,
     productName: string,
-  ): { block: string; wrongPairs: PricePair[] } | null {
+  ): { block: string; wrongPairs: PricePair[]; scopeRegions: string[] } | null {
     const c = (content ?? null) as PriceCaliberConfig | null;
     if (!c || typeof c !== 'object') return null;
     const models = (c.models ?? [])
@@ -408,10 +408,50 @@ export class AiService {
       );
     if (future.length)
       lines.push(`以下地区补贴尚未开始，暂不要提及或计算：${future.map((r) => `${r.name}地补（${r.start} 起）`).join('、')}。`);
+    // 范围规则（12-21 用户需求）：标题决定本篇口径范围——地区笔记写地区政策，其他城市只写全国公式；
+    // 三个候选标题与正文必须同一范围（单篇任选标题/批量轮换标题取哪个都一致）
+    if (active.length) {
+      const names = active.map((r) => r.name).join('、');
+      lines.push(
+        `范围规则（标题决定本篇口径范围）：标题聚焦${names}时，正文可叠该地区地补，不要写其他城市的具体补贴数字；标题聚焦其他城市或不提城市时，正文只写全国公式，严禁提及或计算${names}的地补，也不要编造任何城市的地补数字（可提示以当地政策为准）；三个候选标题与正文必须聚焦同一城市范围。`,
+      );
+    }
     if (c.tips && String(c.tips).trim()) lines.push(String(c.tips).trim());
     if (wrongPairs.length)
       lines.push(`严禁出现以下错误写法（历史笔记写错过）：${wrongPairs.map((p) => `「${p.from}」应为「${p.to}」`).join('；')}。`);
-    return { block: lines.join('\n'), wrongPairs };
+    return { block: lines.join('\n'), wrongPairs, scopeRegions: active.map((r) => r.name) };
+  }
+
+  /** 范围守卫·检：标题范围 vs 正文范围（用户规则：标题决定口径范围）。
+   *  只认「地区名 + 补贴语境」同句共现，"从苏州开到上海"这类场景句不误伤。
+   *  A=候选标题范围混合（换选任一标题都可能口径不符）；B=所有标题都不含地区但正文超范围 */
+  priceScopeCheck(
+    titles: string[],
+    content: string,
+    scopeRegions: string[],
+  ): { type: 'A' | 'B'; hitRegions: string[] } | null {
+    if (!scopeRegions.length) return null;
+    const ctx = /补贴|地补|叠加|优惠|政策|减免|立减|3k|3000/i;
+    const segs = String(content ?? '').split(/(?<=[。！？!?~\n])/);
+    const hitRegions = scopeRegions.filter((r) => segs.some((seg) => seg.includes(r) && ctx.test(seg)));
+    if (!hitRegions.length) return null;
+    const scoped = titles.map((t) => scopeRegions.some((r) => String(t).includes(r)));
+    if (scoped.every(Boolean)) return null;
+    return { type: scoped.some(Boolean) ? 'A' : 'B', hitRegions };
+  }
+
+  /** 范围守卫·删：重写仍不达标时的机械兜底——删除「地区+补贴语境」句子与带地区名的话题标签 */
+  priceScopeStrip(
+    result: { titles: string[]; content: string; tags: string[] },
+    hitRegions: string[],
+  ): { titles: string[]; content: string; tags: string[] } {
+    const ctx = /补贴|地补|叠加|优惠|政策|减免|立减|3k|3000/i;
+    const content = String(result.content ?? '')
+      .split(/(?<=[。！？!?~\n])/)
+      .filter((seg) => !(hitRegions.some((r) => seg.includes(r)) && ctx.test(seg)))
+      .join('');
+    const tags = (result.tags ?? []).filter((t) => !hitRegions.some((r) => String(t).includes(r)));
+    return { titles: result.titles, content, tags };
   }
 
   /** KOS 填空 → AI 生成写作策略草稿（轻量 chatJson，不扣算力；仅草稿，KOS 可继续调整） */
@@ -979,6 +1019,29 @@ export class AiService {
       }
     }
     let script: VideoScript | null = null;
+    // 价格口径范围守卫（确定性）：标题决定口径范围——正文在补贴语境提及配置地区而标题范围不符
+    // （含三标题混合范围，单篇任选标题/批量轮换标题都可能错配）→ 定向重写一次；仍不符 → 删句兜底
+    if (price?.scopeRegions?.length) {
+      const scopeHit = this.priceScopeCheck(parsed.titles, parsed.content, price.scopeRegions);
+      if (scopeHit) {
+        this.logger.warn(
+          `价格口径范围不符(${scopeHit.type}): 命中地区 ${scopeHit.hitRegions.join('|')}，触发定向重写`,
+        );
+        const retried = await requestOnce(
+          `【硬性纠正】本篇标题与正文的城市范围不一致：正文提及了${scopeHit.hitRegions.join('、')}的补贴，但标题与之不符。请统一修正——要么把三个候选标题全部改为聚焦${scopeHit.hitRegions.join('、')}并保留正文地补内容，要么删除正文中所有${scopeHit.hitRegions.join('、')}补贴表述改为只写全国公式；三个候选标题与正文必须聚焦同一城市范围，其余内容尽量保持原样。`,
+        ).catch(() => null);
+        if (
+          retried &&
+          !this.priceScopeCheck(retried.titles, retried.content, price.scopeRegions) &&
+          !IDENTITY_INTRO_RE.test(retried.content.slice(0, 100))
+        ) {
+          parsed = retried;
+        } else {
+          const still = this.priceScopeCheck(parsed.titles, parsed.content, price.scopeRegions);
+          if (still) parsed = this.priceScopeStrip(parsed, still.hitRegions);
+        }
+      }
+    }
     // 价格口径错误写法守卫（确定性，位于预审之前）：命中历史错值（如「1.8w国补」）→
     // 定向重写一次（带「错→对」清单）；仍命中 → 机械替换兜底（不依赖模型自觉，最差也错不成）
     if (price?.wrongPairs.length) {

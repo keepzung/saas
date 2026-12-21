@@ -107,7 +107,7 @@
         <template v-else-if="form.kind === 'price_formula'">
           <a-alert type="info" show-icon style="margin-bottom: 16px">
             <template #message>
-              启用后自动注入单篇/批量生成与 AI 起草策略：车型公式与固定补贴数字逐字下发；地区补贴按当天日期判活——生效中才注入叠加公式，到期后自动改为「禁止提及」；错误写法命中成稿会自动重写并兜底替换。
+              启用后自动注入单篇/批量生成与 AI 起草策略：车型公式与固定补贴数字逐字下发；地区补贴按当天日期判活——生效中才注入叠加公式，到期后自动改为「禁止提及」，未开始暂不提；错误写法命中成稿会自动重写并兜底替换。范围规则：标题决定本篇口径——标题聚焦已配置地区才写该地补，标题聚焦其他城市/不提城市只写全国公式，标题与正文范围不符会自动重写并删句兜底。
             </template>
           </a-alert>
           <a-form-item label="一句话口径（可选，置于口径块首）">
@@ -309,6 +309,10 @@ const pricePreview = computed(() => {
   const future = regions.filter((r) => regionState(r) === 'future');
   if (expired.length) lines.push(`【绝对禁止】以下地区补贴已到期，严禁在标题/正文中提及、计算或暗示仍可享受：${expired.map((r) => `${r.name}地补（${r.endDate} 已结束）`).join('、')}。`);
   if (future.length) lines.push(`以下地区补贴尚未开始，暂不要提及或计算：${future.map((r) => `${r.name}地补（${r.startDate} 起）`).join('、')}。`);
+  if (active.length) {
+    const names = active.map((r) => r.name).join('、');
+    lines.push(`范围规则（标题决定本篇口径范围）：标题聚焦${names}时，正文可叠该地区地补，不要写其他城市的具体补贴数字；标题聚焦其他城市或不提城市时，正文只写全国公式，严禁提及或计算${names}的地补，也不要编造任何城市的地补数字（可提示以当地政策为准）；三个候选标题与正文必须聚焦同一城市范围。`);
+  }
   if ((c.tips ?? '').trim()) lines.push(c.tips.trim());
   const wrongPairs = (c.wrongPairs ?? []).filter((w) => (w?.from ?? '').trim() && (w?.to ?? '').trim());
   if (wrongPairs.length) lines.push(`严禁出现以下错误写法（历史笔记写错过）：${wrongPairs.map((w) => `「${w.from}」应为「${w.to}」`).join('；')}。`);
