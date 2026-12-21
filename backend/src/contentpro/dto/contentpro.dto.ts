@@ -147,7 +147,7 @@ export class BatchGenerateItemDto {
 
 // ─── 品牌模板库 / 规则库 / 案例库 ────────────────────────────────────
 export class TemplateDto {
-  /** script_spec 话术规范 | vehicle_template 车型内容模板 | compliance_template 合规模板 | persona 门店人设 */
+  /** script_spec 话术规范 | vehicle_template 车型内容模板 | compliance_template 合规模板 | persona 门店人设 | price_formula 价格口径（算价公式/固定补贴数/地区补贴有效期） */
   @IsString() kind: string;
   @IsString() @MaxLength(80) name: string;
   @IsOptional() @IsInt() productId?: number | null;

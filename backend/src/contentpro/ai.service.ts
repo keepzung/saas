@@ -100,6 +100,24 @@ const asArr = (v: unknown): string[] => {
   return [];
 };
 
+// 价格口径模板（BrandTemplate kind=price_formula，按工作区配置）：
+// 算价/补贴数字幻觉的根治手段——车型公式与固定补贴数逐字注入生成提示词（最高优先级），
+// 地区补贴带生效窗口按服务器当日动态判活：生效中→注入叠加公式，已到期→禁止提及。
+// wrongPairs=历史写错过的数字（如「1.8w国补」），注入禁写清单，成稿命中再定向重写+机械替换兜底。
+export interface PriceCaliberConfig {
+  intro?: string;
+  fixedNumbers?: string[];
+  models?: { name?: string; msrp?: string; calc?: string; extra?: string }[];
+  regions?: { name?: string; amount?: string; startDate?: string; endDate?: string; examples?: string[] | string }[];
+  tips?: string;
+  wrongPairs?: { from?: string; to?: string }[];
+}
+
+export interface PricePair {
+  from: string;
+  to: string;
+}
+
 // 乱码护栏：模型偶发输出乱字符（替换符/私用区/生僻扩展区汉字/控制符/经典乱码串/同字6连），命中即视为本次生成失败走回退
 const GARBLED_RE =
   /[\uE000-\uF8FF\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]|[\u{20000}-\u{2FFFF}]|锟斤拷|烫烫烫|([\u4e00-\u9fff])\1{5,}/u;
@@ -282,10 +300,10 @@ export class AiService {
     return parsed as T;
   }
 
-  /** 品牌模板注入材料：话术规范(全局) + 车型模板(按产品优先回退全局) + 合规模板 + 敏感词机械替换表 */
+  /** 品牌模板注入材料：话术规范(全局) + 车型模板(按产品优先回退全局) + 合规模板 + 敏感词机械替换表 + 价格口径 */
   private async loadTemplates(brandId: number, productId?: number) {
     const rows = await this.prisma.brandTemplate.findMany({
-      where: { brandId, status: 1, kind: { in: ['script_spec', 'vehicle_template', 'compliance_template', 'compliance_replace_map'] } },
+      where: { brandId, status: 1, kind: { in: ['script_spec', 'vehicle_template', 'compliance_template', 'compliance_replace_map', 'price_formula'] } },
       orderBy: { id: 'asc' },
     });
     const spec = rows.find((r) => r.kind === 'script_spec') ?? null;
@@ -295,7 +313,105 @@ export class AiService {
       null;
     const complianceTpl = rows.find((r) => r.kind === 'compliance_template') ?? null;
     const replaceMapRow = rows.find((r) => r.kind === 'compliance_replace_map') ?? null;
-    return { spec, vehicle, complianceTpl, replaceMapRow };
+    // 价格口径为品牌级配置（车型公式是行级字段），优先取未绑产品的行
+    const priceFormula =
+      rows.find((r) => r.kind === 'price_formula' && r.productId == null) ??
+      rows.find((r) => r.kind === 'price_formula') ??
+      null;
+    return { spec, vehicle, complianceTpl, replaceMapRow, priceFormula };
+  }
+
+  /** 补贴有效期按北京时间判活（服务器时区不定，Kox 日桶的 UTC 字面坑不在生成链重演） */
+  private todayShanghai(): string {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+  }
+
+  /** 价格口径 → 生成提示词块（含到期地区禁写行）+ 错误写法对。
+   *  无配置/空配置返回 null（不注入）；车型行按当前产品名过滤——
+   *  Model Y 笔记套 Model 3 价格正是历史幻觉主因，只喂本车型的公式 */
+  private buildPriceBlock(
+    content: unknown,
+    productName: string,
+  ): { block: string; wrongPairs: PricePair[] } | null {
+    const c = (content ?? null) as PriceCaliberConfig | null;
+    if (!c || typeof c !== 'object') return null;
+    const models = (c.models ?? [])
+      .map((m) => ({
+        name: String(m?.name ?? '').trim(),
+        msrp: String(m?.msrp ?? '').trim(),
+        calc: String(m?.calc ?? '').trim(),
+        extra: String(m?.extra ?? '').trim(),
+      }))
+      .filter((m) => m.name || m.calc);
+    const fixed = (c.fixedNumbers ?? []).map((x) => String(x).trim()).filter(Boolean);
+    const examplesOf = (r: { examples?: string[] | string }) =>
+      Array.isArray(r.examples)
+        ? r.examples.map((x) => String(x).trim()).filter(Boolean)
+        : String(r.examples ?? '')
+            .split(/\n+/)
+            .map((x) => x.trim())
+            .filter(Boolean);
+    const today = this.todayShanghai();
+    const regions = (c.regions ?? [])
+      .map((r) => {
+        const start = String(r?.startDate ?? '').trim();
+        const end = String(r?.endDate ?? '').trim();
+        const state: 'active' | 'expired' | 'future' = end && today > end ? 'expired' : start && today < start ? 'future' : 'active';
+        return { name: String(r?.name ?? '').trim(), amount: String(r?.amount ?? '').trim(), start, end, state, examples: examplesOf(r) };
+      })
+      .filter((r) => r.name && (r.amount || r.examples.length));
+    const wrongPairs = (c.wrongPairs ?? [])
+      .map((p) => ({ from: String(p?.from ?? '').trim(), to: String(p?.to ?? '').trim() }))
+      .filter((p) => p.from && p.to);
+    if (!models.length && !fixed.length && !regions.length && !wrongPairs.length) return null;
+
+    const norm = (s: string) => String(s).toLowerCase().replace(/\s+/g, '');
+    const pn = norm(productName);
+    const matched = pn
+      ? models.filter((m) => {
+          const n = norm(m.name);
+          return n && (n.includes(pn) || pn.includes(n));
+        })
+      : [];
+    const modelRows = matched.length ? matched : models;
+
+    const lines: string[] = [
+      '【价格口径（最高优先级）：本篇凡涉及价格、算价、优惠、补贴（国补/置换补/地补/尾款/残值/复购减免/车漆补/新购补等）的数字，以下口径是唯一权威来源，必须逐字采用，严禁自编、估算或使用口径以外的任何数字；与算价无关的笔记不要主动展开价格】',
+    ];
+    if (c.intro && String(c.intro).trim()) lines.push(String(c.intro).trim());
+    if (modelRows.length) {
+      lines.push('车型算价公式：');
+      for (const m of modelRows) {
+        const head = `- ${m.name}${m.msrp ? `（起售价 ${m.msrp}）` : ''}：${m.calc}`;
+        lines.push(m.extra ? `${head}；${m.extra}` : head);
+      }
+    }
+    if (fixed.length) {
+      lines.push('固定补贴数字（提到相应补贴必须用此数字）：');
+      for (const f of fixed) lines.push(`- ${f}`);
+    }
+    const active = regions.filter((r) => r.state === 'active');
+    if (active.length) {
+      lines.push(`当前可叠加的地区补贴（截至今天 ${today} 仍在有效期内，算该地区价必须按下式叠加；未列出的地区不要编造地补数字，可提示以当地政策为准）：`);
+      for (const r of active) {
+        lines.push(`- ${r.name}地补：${r.amount}${r.start || r.end ? `（${r.start || '…'} 至 ${r.end || '…'}）` : ''}`);
+        for (const ex of r.examples) lines.push(`  叠加示例：${ex}`);
+      }
+    }
+    const expired = regions.filter((r) => r.state === 'expired');
+    const future = regions.filter((r) => r.state === 'future');
+    if (expired.length)
+      lines.push(
+        `【绝对禁止】以下地区补贴已到期，严禁在标题/正文中提及、计算或暗示仍可享受：${expired
+          .map((r) => `${r.name}地补（${r.end} 已结束）`)
+          .join('、')}。`,
+      );
+    if (future.length)
+      lines.push(`以下地区补贴尚未开始，暂不要提及或计算：${future.map((r) => `${r.name}地补（${r.start} 起）`).join('、')}。`);
+    if (c.tips && String(c.tips).trim()) lines.push(String(c.tips).trim());
+    if (wrongPairs.length)
+      lines.push(`严禁出现以下错误写法（历史笔记写错过）：${wrongPairs.map((p) => `「${p.from}」应为「${p.to}」`).join('；')}。`);
+    return { block: lines.join('\n'), wrongPairs };
   }
 
   /** KOS 填空 → AI 生成写作策略草稿（轻量 chatJson，不扣算力；仅草稿，KOS 可继续调整） */
@@ -321,6 +437,12 @@ export class AiService {
       .filter(Boolean)
       .join('\n')
       .slice(0, 1200);
+    // 价格口径同样约束策略起草：卖点里写了错价（如「国补1.8w」）会随策略灌进每一篇笔记，源头就得拦
+    const templates = await this.loadTemplates(input.brandId, input.productId ?? undefined);
+    const priceBlock = this.buildPriceBlock(
+      templates.priceFormula?.content,
+      product?.displayName ?? product?.name ?? '',
+    )?.block;
     const system = [
       '你是小红书 KOS（品牌门店员工）的内容策略专家。',
       'KOS 给你：产品信息、写作角度、想表达的观点、必须覆盖的重要要点。',
@@ -337,6 +459,7 @@ export class AiService {
     const user = [
       product ? `【产品】${product.displayName ?? product.name}` : '【产品】未指定',
       knowledge ? `【产品资料】${knowledge}` : '',
+      priceBlock ?? '',
       hasAngle ? `【写作角度】${input.angle}` : '',
       hasView ? `【想表达的观点】${input.viewpoint}` : '',
       hasKeys ? `【必须覆盖的重要要点】${input.keyPoints}` : '',
@@ -644,10 +767,11 @@ export class AiService {
     requiredTags: string[];
     forbidden?: string;
     tone: string[];
-    templates: { spec: { content: unknown } | null; vehicle: { content: unknown } | null; complianceTpl: { content: unknown } | null; replaceMapRow?: { content: unknown } | null };
+    templates: { spec: { content: unknown } | null; vehicle: { content: unknown } | null; complianceTpl: { content: unknown } | null; replaceMapRow?: { content: unknown } | null; priceFormula?: { content: unknown } | null };
   }): Promise<GenerateResult> {
     const wc = ctx.wordCount ?? '300-600';
     const kindInfo = ctx.noteKind ? NOTE_KINDS[ctx.noteKind] : null;
+    const price = this.buildPriceBlock(ctx.templates.priceFormula?.content, ctx.productName);
 
     const sys: string[] = [];
     if (ctx.form === 'video_script') {
@@ -727,6 +851,8 @@ export class AiService {
     if (ctx.formatText) user.push(`【格式框定（必须遵守）】\n${ctx.formatText}`);
     if (ctx.requiredTags.length) user.push(`【必带标签（正文自然提及，文末标签必须全部包含）】${ctx.requiredTags.join(' ')}`);
     if (ctx.forbidden) user.push(`【绝对禁止出现（违反任何一条即不合格）】\n${ctx.forbidden}`);
+    // 价格口径块：位置紧贴禁写区（约束栈高处）；地区补贴已按当日判活，到期地区以「绝对禁止提及」出现
+    if (price) user.push(price.block);
 
     // 车型内容模板（结构约束）
     const vehicle = ctx.templates.vehicle?.content as
@@ -853,6 +979,33 @@ export class AiService {
       }
     }
     let script: VideoScript | null = null;
+    // 价格口径错误写法守卫（确定性，位于预审之前）：命中历史错值（如「1.8w国补」）→
+    // 定向重写一次（带「错→对」清单）；仍命中 → 机械替换兜底（不依赖模型自觉，最差也错不成）
+    if (price?.wrongPairs.length) {
+      const hitsOf = (p: { titles: string[]; content: string }) =>
+        price.wrongPairs.filter((w) => p.titles.some((t) => t.includes(w.from)) || p.content.includes(w.from));
+      const firstHits = hitsOf(parsed);
+      if (firstHits.length) {
+        this.logger.warn(`价格口径错误写法命中: ${firstHits.map((w) => w.from).join('|')}，触发定向重写`);
+        const retried = await requestOnce(
+          `【硬性纠正】成稿出现了价格口径禁止的错误写法：${firstHits.map((w) => `「${w.from}」应为「${w.to}」`).join('；')}。请严格按上文价格口径全文修正所有价格与补贴数字后重新输出完整 JSON，其余内容尽量保持原样。`,
+        ).catch(() => null);
+        if (retried && !hitsOf(retried).length && !IDENTITY_INTRO_RE.test(retried.content.slice(0, 100))) {
+          parsed = retried;
+        } else {
+          const still = hitsOf(parsed);
+          if (still.length) {
+            let content = parsed.content;
+            let titles = parsed.titles;
+            for (const w of still) {
+              content = content.split(w.from).join(w.to);
+              titles = titles.map((t) => t.split(w.from).join(w.to));
+            }
+            parsed = { ...parsed, content, titles };
+          }
+        }
+      }
+    }
     if (ctx.form === 'video_script') {
       const raw = (parsed as { script?: unknown }).script as VideoScript | undefined;
       if (raw && Array.isArray(raw.shots) && raw.shots.length) {
