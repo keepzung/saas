@@ -16,6 +16,7 @@ import { Request } from 'express';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ImportAccountRow, KoxService } from './kox.service';
 import { AiPushService, PartnerPushCookieExpiredError } from './ai-push.service';
+import { NoteAnalysisService } from './note-analysis.service';
 
 @Controller()
 @UseGuards(JwtAuthGuard)
@@ -23,6 +24,7 @@ export class KoxController {
   constructor(
     private koxService: KoxService,
     private aiPushService: AiPushService,
+    private noteAnalysisService: NoteAnalysisService,
   ) {}
 
   @Get('kox/ai-push/overview')
@@ -32,6 +34,21 @@ export class KoxController {
   ) {
     const brandId = query.brandId ? Number(query.brandId) : 6;
     return this.aiPushService.overview(brandId, query.start, query.end, query.topic);
+  }
+
+  /** 单篇笔记四维拆解（标题/内容/文末引导/配图），结果落库缓存，refresh 强制重算 */
+  @Post('kox/ai-push/analyze')
+  analyzeNote(@Body() body: { brandId?: number; noteId?: string; refresh?: boolean }) {
+    if (!body?.noteId) throw new BadRequestException('noteId 不能为空');
+    const brandId = body.brandId ?? 6;
+    return this.noteAnalysisService.analyzeNote(brandId, body.noteId, body.refresh === true);
+  }
+
+  /** 优质笔记共性拆解（优质 = 曝光+阅读+互动综合分 Top10），12h 缓存 */
+  @Post('kox/ai-push/analyze-top')
+  analyzeTop(@Body() body: { brandId?: number; start?: string; end?: string; topic?: string; refresh?: boolean }) {
+    const brandId = body?.brandId ?? 6;
+    return this.noteAnalysisService.analyzeTop(brandId, body?.start, body?.end, body?.topic, body?.refresh === true);
   }
 
   @Post('kox/ai-push/sync')

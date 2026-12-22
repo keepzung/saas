@@ -913,6 +913,21 @@ model PartnerPushNote {
   @@index([brandId, pushStatus])
 }
 
+// AI笔记分析结果缓存（单篇四维拆解 + 优质笔记共性拆解；额度敏感，结果落库重复点击不重算）
+// cacheKey: note:{noteId}=单篇 / top:{brandId}:{start}:{end}:{topic}=优质笔记榜单（TTL 内复用）
+model PartnerPushAnalysis {
+  id        Int      @id @default(autoincrement())
+  brandId   Int      @default(6)
+  cacheKey  String   @unique
+  kind      String // note=单篇四维分析 | top=优质笔记共性分析
+  payload   Json
+  model     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([brandId, kind])
+}
+
 // AI笔记选题底表（《AI笔记选题类型》Excel 导入：笔记标题 → 选题/人群映射）
 // sync 按 title 自动给 topicTags 为空的推送行打标；底表更新重跑导入脚本即可（幂等）
 model PartnerPushTopicRule {

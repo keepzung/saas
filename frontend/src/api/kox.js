@@ -67,3 +67,11 @@ export const getAiPushOverview = (params) =>
 export const triggerAiPushSync = (data) =>
   // 同步命中登录态失效时后端会自动重登再重试（脚本级登录约 15~30s），默认 30s 不够
   request.post('/kox/ai-push/sync', data, { timeout: 180000 });
+
+export const analyzeAiPushNote = (data) =>
+  // 抓笔记页+封面视觉+LLM 拆解，全程可达 60s+（命中缓存秒回）
+  request.post('/kox/ai-push/analyze', data, { timeout: 180000 });
+
+export const analyzeAiPushTop = (data) =>
+  // Top10 逐篇抓正文（限速）+ 封面视觉 + 共性分析，全程约 1~3 分钟（12h 缓存）
+  request.post('/kox/ai-push/analyze-top', data, { timeout: 300000 });

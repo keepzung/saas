@@ -1,0 +1,397 @@
+// AI 笔记拆解分析（brand6 AI笔记分析页增强，2026-12-22）：
+//  - analyzeNote：单篇笔记四维拆解（标题公式 / 内容公式 / 文末引导 / 配图视觉）
+//  - analyzeTop：优质笔记共性拆解（优质 = 曝光+阅读+互动综合分 Top10）
+// 数据源：笔记页 SEO meta（og:title / og:description / og:image）。
+//  实测要点（2026-12-22 验证）：必须「服务器直连 + 移动端 UA + 新鲜 xsec_token」三者齐备才有
+//  完整 og meta——KoxNote.noteUrl 的 token 由每日走查刷新，直构 URL/旧 token/家宽代理出口
+//  拿到的是无 meta 的 SPA 空壳（L5 探活的代理通道对取正文不适用，故此处不走 withXhsProxy）。
+//  og:description 即完整正文（含文末引导与话题标签），og:image 为封面（URL 带时效签名，下载后转 base64 喂视觉模型）。
+// 结果落 PartnerPushAnalysis 缓存（额度敏感，重复点击不重算；单篇无 TTL 可手动刷新，榜单 12h TTL）。
+import { Injectable, Logger } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service';
+import { AiService } from '../contentpro/ai.service';
+
+const MOBILE_UA =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1';
+
+export interface NoteDims {
+  [key: string]: string;
+  title: string;
+  content: string;
+  ending: string;
+  images: string;
+}
+
+export interface NoteScrape {
+  title: string;
+  content: string;
+  tags: string[];
+  coverUrl: string;
+  fetched: boolean;
+}
+
+export interface TopDims extends NoteDims {
+  overview: string;
+  suggestion: string;
+}
+
+const decodeEntities = (s: string): string =>
+  s
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&nbsp;/g, ' ')
+    .trim();
+
+/** 正文与话题标签分离：尾部连续 #话题 抽为 tags（正文中间的话题保留原位） */
+const splitTags = (desc: string): { content: string; tags: string[] } => {
+  const tags: string[] = [];
+  let m = desc.match(/(?:^|\s)(#[^\s#]+)/g) || [];
+  for (const t of m) tags.push(t.trim().slice(1));
+  // 只剥尾部标签（文末引导紧邻话题区，正文首部标签一般是话题引入保留）
+  let body = desc;
+  let stripped = 0;
+  while (stripped < 30) {
+    const tail = body.match(/\s*(?:#[^\s#]+\s*)+$/);
+    if (!tail) break;
+    body = body.slice(0, tail.index).trimEnd();
+    stripped += 1;
+  }
+  return { content: body, tags: [...new Set(tags)] };
+};
+
+@Injectable()
+export class NoteAnalysisService {
+  private readonly logger = new Logger(NoteAnalysisService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly ai: AiService,
+  ) {}
+
+  // ── 笔记页抓取：og meta（直连+移动UA，见文件头注释）──
+  async scrapeNote(noteUrl: string): Promise<NoteScrape | null> {
+    try {
+      const res = await fetch(noteUrl, {
+        headers: { 'User-Agent': MOBILE_UA },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) return null;
+      const html = await res.text();
+      const desc = decodeEntities(
+        (html.match(/<meta[^>]+property="og:description"[^>]+content="([^"]*)"/i) || [])[1] ??
+          (html.match(/<meta[^>]+name="description"[^>]+content="([^"]*)"/i) || [])[1] ??
+          '',
+      );
+      const title = decodeEntities(
+        (html.match(/<meta[^>]+property="og:title"[^>]+content="([^"]*)"/i) || [])[1] ?? '',
+      );
+      const coverUrl = decodeEntities(
+        (html.match(/<meta[^>]+property="og:image"[^>]+content="([^"]*)"/i) || [])[1] ?? '',
+      );
+      if (!desc && !title) return null;
+      const { content, tags } = splitTags(desc);
+      return { title: title || '', content, tags, coverUrl, fetched: Boolean(desc) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** 抓单篇正文：KoxNote.noteUrl（token 新鲜）优先，失败回退直构 URL */
+  private async scrapeByNoteId(brandId: number, noteId: string): Promise<NoteScrape | null> {
+    const k = await this.prisma.koxNote.findUnique({
+      where: { noteId },
+      select: { noteUrl: true, coverUrl: true, title: true },
+    });
+    let out = k?.noteUrl ? await this.scrapeNote(k.noteUrl) : null;
+    if (!out?.fetched) {
+      const retry = await this.scrapeNote(`https://www.xiaohongshu.com/explore/${noteId}`);
+      if (retry) out = retry;
+    }
+    if (out && !out.coverUrl && k?.coverUrl) out.coverUrl = k.coverUrl;
+    if (out && !out.title) out.title = k?.title ?? '';
+    return out;
+  }
+
+  // ── 封面视觉描述：glm-4v-flash（智谱直连免费档，SparkHub 无视觉模型）──
+  async describeCover(coverUrl: string): Promise<string> {
+    if (!coverUrl) return '';
+    try {
+      // 封面 URL 带时效签名，先下载转 base64 再喂模型（避免模型侧拉取时已过期）
+      const img = await fetch(coverUrl, { signal: AbortSignal.timeout(15000) });
+      if (!img.ok) return '';
+      const buf = Buffer.from(await img.arrayBuffer());
+      if (!buf.length || buf.length > 8 * 1024 * 1024) return '';
+      const base = (process.env.LLM_BASE_URL ?? 'https://open.bigmodel.cn/api/paas/v4').replace(/\/+$/, '');
+      const key = (process.env.LLM_API_KEY ?? '').trim();
+      const model = process.env.VISION_MODEL ?? 'glm-4v-flash';
+      if (!key) return '';
+      const res = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text: '这是小红书笔记封面图。用3~4句话客观描述它：画面主体、构图与景别、色彩风格、封面上的文字设计（标题文字内容/字号层级/是否大字报式），供内容分析师做封面公式拆解用。只输出描述本身。',
+                },
+                { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${buf.toString('base64')}` } },
+              ],
+            },
+          ],
+          temperature: 0.2,
+        }),
+        signal: AbortSignal.timeout(45_000),
+      });
+      if (!res.ok) {
+        this.logger.warn(`封面视觉分析 http ${res.status}`);
+        return '';
+      }
+      const j = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+      return (j.choices?.[0]?.message?.content ?? '').trim();
+    } catch (e) {
+      this.logger.warn(`封面视觉分析失败: ${(e as Error).message}`);
+      return '';
+    }
+  }
+
+  // ── 单篇四维分析 ──
+  async analyzeNote(brandId: number, noteId: string, refresh = false) {
+    const cacheKey = `note:${noteId}`;
+    if (!refresh) {
+      const cached = await this.prisma.partnerPushAnalysis.findUnique({ where: { cacheKey } });
+      if (cached) return { ...(cached.payload as object), cached: true, generatedAt: cached.updatedAt.toISOString() };
+    }
+
+    const push = await this.prisma.partnerPushNote.findFirst({
+      where: { brandId, noteId },
+      select: {
+        title: true,
+        topicTags: true,
+        audienceTags: true,
+        isDead: true,
+        contentType: true,
+        kosUserName: true,
+        noteId: true,
+      },
+    });
+    if (!push) throw new Error('未找到该笔记的推送记录');
+    if (push.isDead) throw new Error('该笔记已被 KOS 删除，无法分析');
+
+    const kox = await this.prisma.koxNote.findUnique({
+      where: { noteId },
+      select: { exposure: true, views: true, likes: true, collects: true, comments: true, shares: true, engageCnt: true, publishTime: true, noteUrl: true, coverUrl: true },
+    });
+
+    const scrape = await this.scrapeByNoteId(brandId, noteId);
+    const title = scrape?.title || push.title || '';
+    const content = scrape?.content ?? '';
+    const tags = scrape?.tags ?? [];
+    const coverDesc = await this.describeCover(scrape?.coverUrl || kox?.coverUrl || '');
+
+    const engage = kox
+      ? kox.engageCnt && kox.engageCnt > 0
+        ? kox.engageCnt
+        : (kox.likes ?? 0) + (kox.collects ?? 0) + (kox.comments ?? 0) + (kox.shares ?? 0)
+      : 0;
+    const metricsLine = kox
+      ? `曝光 ${kox.exposure ?? 0} / 阅读 ${kox.views ?? 0} / 互动 ${engage}`
+      : '表现数据回填中';
+
+    const system = [
+      '你是小红书爆款笔记拆解专家，为汽车经销商运营团队做笔记复盘。任务：把一条笔记拆解成可复用的写作公式。',
+      '严格输出一个 JSON 对象（双引号字符串，不要反引号/代码块），四个键：title、content、ending、images，值都是纯文本（用 \\n 换行）。',
+      '每个维度的写法（模仿真实拆解模板）：第一行以【】给出该维度的公式命名（如【标题公式：人群+车型+行动指令】），随后 2~4 行逐项拆解：公式各成分在本文的具体取值、为什么有效、可复用的要点。',
+      '风格：像给运营讲解的干货拆解，具体、指向笔记里的真实文字，禁止空话套话；每个维度总长不超过 180 字。',
+      '不要输出 JSON 以外的任何文字。',
+    ].join('\n');
+    const user = [
+      `笔记标题：${title}`,
+      content ? `笔记正文：\n${content.slice(0, 1200)}` : '笔记正文：（获取失败，请基于标题与封面拆解，内容维度说明正文未能获取）',
+      tags.length ? `话题标签：${tags.map((t) => `#${t}`).join(' ')}` : '',
+      (push.topicTags ?? []).length ? `选题分类：${push.topicTags.join('、')}` : '',
+      coverDesc ? `封面视觉描述：${coverDesc}` : '封面视觉描述：（封面获取失败，配图维度基于标题推测封面方向并说明）',
+      `账号：${push.kosUserName ?? '-'}｜类型：${push.contentType ?? '图文'}｜数据：${metricsLine}`,
+      '',
+      '四个维度的拆解要求：',
+      '1. title：标题公式拆解（人群标签+车型/产品+行动价值词等成分），点出标题如何让用户一眼知道「这篇能帮我解决什么」。',
+      '2. content：正文内容公式拆解（如 痛点引入→功能/卖点讲解→场景代入→风格描述 的推进结构），指出钩子在哪、信息怎么铺。',
+      '3. ending：文末引导拆解（互动提问/权益钩子/到店邀请等指令），指出引导了什么动作。',
+      '4. images：配图视觉公式拆解（封面主体/构图/色彩/文字设计，真实感还是精致感），给出可复用的封面公式。',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const dims = await this.ai.chatJson<NoteDims>(system, user, 0.4, 1400, { brandId });
+    if (!dims?.title) throw new Error('LLM 输出解析失败，请重试');
+
+    const payload = {
+      noteId,
+      materialTitle: push.title,
+      title,
+      content,
+      tags,
+      coverUrl: scrape?.coverUrl || kox?.coverUrl || null,
+      coverDesc,
+      contentFetched: Boolean(content),
+      metrics: kox
+        ? { exposure: kox.exposure ?? 0, views: kox.views ?? 0, engage, likes: kox.likes ?? 0, collects: kox.collects ?? 0, comments: kox.comments ?? 0, shares: kox.shares ?? 0 }
+        : null,
+      dims,
+    };
+    await this.prisma.partnerPushAnalysis.upsert({
+      where: { cacheKey },
+      create: { brandId, cacheKey, kind: 'note', payload, model: 'llm' },
+      update: { payload, updatedAt: new Date() },
+    });
+    this.logger.log(`笔记四维分析完成 note=${noteId} "${title.slice(0, 24)}" 正文${content ? '命中' : '缺失'}`);
+    return { ...payload, cached: false, generatedAt: new Date().toISOString() };
+  }
+
+  // ── 优质笔记共性分析：优质 = 曝光+阅读+互动归一加权综合分 Top10 ──
+  async analyzeTop(brandId: number, start?: string, end?: string, topic?: string, refresh = false) {
+    const cacheKey = `top:${brandId}:${start ?? ''}:${end ?? ''}:${topic ?? ''}`;
+    if (!refresh) {
+      const cached = await this.prisma.partnerPushAnalysis.findUnique({ where: { cacheKey } });
+      // 榜单随数据积累变化：12h 内复用缓存
+      if (cached && Date.now() - cached.updatedAt.getTime() < 12 * 3600 * 1000) {
+        return { ...(cached.payload as object), cached: true, generatedAt: cached.updatedAt.toISOString() };
+      }
+    }
+
+    const pushRows = await this.prisma.partnerPushNote.findMany({
+      where: { brandId, noteId: { not: null }, isDead: false },
+      select: { noteId: true, title: true, topicTags: true, kosUserName: true, publishTime: true },
+    });
+    const koxRows = await this.prisma.koxNote.findMany({
+      where: { brandId, noteId: { in: pushRows.map((r) => r.noteId!) } },
+      select: { noteId: true, exposure: true, views: true, likes: true, collects: true, comments: true, shares: true, engageCnt: true, publishTime: true },
+    });
+    const koxMap = new Map(koxRows.map((k) => [k.noteId, k]));
+
+    const startTime = start ? new Date(`${start}T00:00:00+08:00`) : undefined;
+    const endTime = end ? new Date(`${end}T23:59:59+08:00`) : undefined;
+    const engageOf = (k: (typeof koxRows)[number]) =>
+      k.engageCnt && k.engageCnt > 0 ? k.engageCnt : (k.likes ?? 0) + (k.collects ?? 0) + (k.comments ?? 0) + (k.shares ?? 0);
+
+    interface Cand {
+      noteId: string;
+      title: string;
+      kosUserName: string | null;
+      topicTags: string[];
+      exposure: number;
+      views: number;
+      engage: number;
+      publishTime: string | null;
+    }
+    const cands: Cand[] = [];
+    for (const r of pushRows) {
+      const k = koxMap.get(r.noteId!);
+      const pub = k?.publishTime ?? r.publishTime;
+      if (startTime && pub && pub < startTime) continue;
+      if (endTime && pub && pub > endTime) continue;
+      if (topic && !(r.topicTags ?? []).includes(topic)) continue;
+      cands.push({
+        noteId: r.noteId!,
+        title: r.title ?? '(无标题)',
+        kosUserName: r.kosUserName,
+        topicTags: r.topicTags ?? [],
+        exposure: k?.exposure ?? 0,
+        views: k?.views ?? 0,
+        engage: k ? engageOf(k) : 0,
+        publishTime: pub?.toISOString() ?? null,
+      });
+    }
+    if (!cands.length) throw new Error('当前筛选范围内没有已发布笔记');
+
+    // 综合分：曝光 0.4 / 阅读 0.3 / 互动 0.3（各项除以全场最大值归一，量纲无关）
+    const maxE = Math.max(...cands.map((c) => c.exposure), 1);
+    const maxV = Math.max(...cands.map((c) => c.views), 1);
+    const maxG = Math.max(...cands.map((c) => c.engage), 1);
+    for (const c of cands) {
+      (c as Cand & { score: number }).score = Math.round(((0.4 * c.exposure) / maxE + (0.3 * c.views) / maxV + (0.3 * c.engage) / maxG) * 1000) / 10;
+    }
+    const top = [...cands].sort((a, b) => (b as Cand & { score: number }).score - (a as Cand & { score: number }).score).slice(0, 10) as (Cand & { score: number })[];
+    const avg = (sel: (c: Cand) => number) => (cands.length ? Math.round(cands.reduce((s, c) => s + sel(c), 0) / cands.length) : 0);
+
+    // 逐篇抓正文（限速 1.2s）+ 封面视觉（前 8 篇，控时）
+    const dossiers: string[] = [];
+    const topNotes: Array<Cand & { score: number; content: string; tags: string[]; coverDesc: string; coverUrl: string | null }> = [];
+    for (let i = 0; i < top.length; i++) {
+      const t = top[i];
+      const scrape = await this.scrapeByNoteId(brandId, t.noteId);
+      const coverDesc = i < 8 ? await this.describeCover(scrape?.coverUrl ?? '') : '';
+      const entry = { ...t, content: scrape?.content ?? '', tags: scrape?.tags ?? [], coverDesc, coverUrl: scrape?.coverUrl ?? null };
+      topNotes.push(entry);
+      dossiers.push(
+        [
+          `${i + 1}. 《${scrape?.title || t.title}》（${t.kosUserName ?? '-'}｜${t.topicTags.join('、') || '未分类'}）`,
+          `数据：曝光 ${t.exposure.toLocaleString()} / 阅读 ${t.views.toLocaleString()} / 互动 ${t.engage.toLocaleString()}`,
+          scrape?.content
+            ? `正文：${scrape.content.slice(0, 500)}${scrape.tags.length ? ` 话题：${scrape.tags.map((x) => `#${x}`).join(' ')}` : ''}`
+            : '正文：（获取失败）',
+          coverDesc ? `封面：${coverDesc}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      );
+      if (i < top.length - 1) await new Promise((ok) => setTimeout(ok, 1200));
+    }
+
+    const system = [
+      '你是小红书内容策略分析师，为汽车经销商运营团队做优质笔记复盘。下面是该账号矩阵里表现最好的 10 篇 AI 生成笔记（按 曝光+阅读+互动 综合分排序），请提炼它们的共性爆款公式。',
+      '严格输出一个 JSON 对象（双引号字符串，不要反引号/代码块），键：overview、title、content、ending、images、suggestion，值都是纯文本（用 \\n 换行）。',
+      '每个维度第一行以【】给出共性公式命名，随后 2~5 行拆解：公式构成、多篇笔记中的具体印证（引用真实标题/正文片段）、可复用要点。',
+      '风格：干货拆解，具体引用输入中的真实内容，禁止空话；每个维度不超过 220 字。suggestion 给出 3 条以内可直接执行的选题/写作建议。',
+      '不要输出 JSON 以外的任何文字。',
+    ].join('\n');
+    const user = [
+      `筛选范围：共 ${cands.length} 篇已发布笔记（全量均值：曝光 ${avg((c) => c.exposure).toLocaleString()} / 阅读 ${avg((c) => c.views).toLocaleString()} / 互动 ${avg((c) => c.engage).toLocaleString()}），以下是综合分 Top10：`,
+      '',
+      dossiers.join('\n\n'),
+    ].join('\n');
+
+    const dims = await this.ai.chatJson<TopDims>(system, user, 0.4, 2000, { brandId });
+    if (!dims?.title) throw new Error('LLM 输出解析失败，请重试');
+
+    const payload = {
+      scope: { total: cands.length, start: start ?? null, end: end ?? null, topic: topic ?? null },
+      contrast: {
+        top: {
+          exposure: Math.round(top.reduce((s, t) => s + t.exposure, 0) / top.length),
+          views: Math.round(top.reduce((s, t) => s + t.views, 0) / top.length),
+          engage: Math.round(top.reduce((s, t) => s + t.engage, 0) / top.length),
+        },
+        all: { exposure: avg((c) => c.exposure), views: avg((c) => c.views), engage: avg((c) => c.engage) },
+      },
+      topNotes: topNotes.map((t) => ({
+        noteId: t.noteId,
+        title: t.title,
+        kosUserName: t.kosUserName,
+        topicTags: t.topicTags,
+        exposure: t.exposure,
+        views: t.views,
+        engage: t.engage,
+        score: t.score,
+        publishTime: t.publishTime,
+        coverUrl: t.coverUrl,
+      })),
+      dims,
+    };
+    await this.prisma.partnerPushAnalysis.upsert({
+      where: { cacheKey },
+      create: { brandId, cacheKey, kind: 'top', payload, model: 'llm' },
+      update: { payload, updatedAt: new Date() },
+    });
+    const okDossiers = topNotes.filter((t) => t.content).length;
+    this.logger.log(`优质笔记共性分析完成 brand${brandId} 范围${cands.length}篇 Top10正文命中${okDossiers}/10`);
+    return { ...payload, cached: false, generatedAt: new Date().toISOString() };
+  }
+}

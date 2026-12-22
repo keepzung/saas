@@ -130,6 +130,69 @@
         </div>
       </div>
 
+      <!-- 优质笔记分析：曝光+阅读+互动综合分 Top10 的共性拆解（AI 拆解随当前日期区间/话题筛选） -->
+      <div class="section-title insight-title">
+        优质笔记分析
+        <span class="muted">优质 = 曝光 + 阅读 + 互动 综合分 Top10 · 按当前日期区间{{ topicFilter ? '与话题' : '' }}筛选</span>
+      </div>
+      <div class="insight-panel top-panel">
+        <div class="insight-head">
+          优质笔记共性拆解
+          <a-button
+            size="small"
+            type="primary"
+            style="margin-left: auto"
+            :loading="topAnalyzing"
+            @click="runTopAnalysis()"
+            >{{ topData ? '重新生成' : '生成分析' }}</a-button
+          >
+        </div>
+        <template v-if="topData">
+          <div class="top-contrast">
+            Top10 篇均：曝光 {{ fmt(topData.contrast.top.exposure) }} · 阅读 {{ fmt(topData.contrast.top.views) }} · 互动
+            {{ fmt(topData.contrast.top.engage) }}
+            <span class="muted" style="margin-left: 4px">
+              （全量 {{ topData.scope.total }} 篇篇均的
+              {{ ratio(topData.contrast.top.exposure, topData.contrast.all.exposure) }} /
+              {{ ratio(topData.contrast.top.views, topData.contrast.all.views) }} /
+              {{ ratio(topData.contrast.top.engage, topData.contrast.all.engage) }} 倍）
+            </span>
+            <span class="sync-time" style="margin-left: auto">生成于 {{ fmtTime(topData.generatedAt) }}（缓存12小时）</span>
+          </div>
+          <a-table
+            size="small"
+            class="top-table"
+            :data-source="topData.topNotes"
+            :columns="topColumns"
+            :pagination="false"
+            row-key="noteId"
+          >
+            <template #bodyCell="{ column, record, index }">
+              <template v-if="column.key === 'rank'">{{ index + 1 }}</template>
+              <template v-else-if="column.key === 'title'">
+                <a
+                  class="item-title link"
+                  :href="`https://www.xiaohongshu.com/explore/${record.noteId}`"
+                  target="_blank"
+                  rel="noreferrer"
+                  :title="record.title"
+                  >{{ record.title }}</a
+                >
+              </template>
+            </template>
+          </a-table>
+          <div class="analysis-paper" style="margin-top: 12px">
+            <div v-for="d in topDimList" :key="d.key" class="pa-block">
+              <div class="pa-label">{{ d.label }}</div>
+              <div class="pa-text" v-html="fmtDim(topData.dims?.[d.key])"></div>
+            </div>
+          </div>
+        </template>
+        <p v-else-if="!topAnalyzing" class="insight-text" style="margin: 6px 0 0">
+          点击「生成分析」抓取 Top10 笔记正文与封面并提炼共性写作公式（约 1~3 分钟，结果缓存 12 小时，期间重复打开不重复消耗）。
+        </p>
+      </div>
+
       <!-- 账号清单：点击筛选下方笔记 -->
       <div class="section-title">
         账号清单
@@ -248,6 +311,9 @@
             <div v-else class="cover-ph">📝</div>
             <span class="ai-tag">AI笔记</span>
             <span v-if="n.isDead" class="dead-tag">已删除</span>
+            <button v-if="!n.isDead && n.noteId" class="analyze-btn" :disabled="analyzing && analysis?.noteId === n.noteId" @click.stop="openAnalysis(n)">
+              {{ analyzing && analysis?.noteId === n.noteId ? '分析中…' : '✨ AI 分析' }}
+            </button>
           </div>
           <div class="title" :title="n.title">{{ n.title || '(无标题)' }}</div>
           <div class="author">
@@ -293,6 +359,52 @@
         </template>
       </a-table>
     </a-spin>
+
+    <!-- 单篇四维拆解抽屉：标题/内容/文末引导/配图（仿拆解模板样式：米色纸面+黄底高亮公式） -->
+    <a-drawer v-model:open="drawerOpen" width="540" placement="right" :title="analysis?.title || '笔记分析'">
+      <a-spin :spinning="analyzing" tip="正在抓取笔记正文与封面并拆解…">
+        <div v-if="analysis" class="analysis-paper">
+          <div class="pa-head">
+            <img v-if="analysis.coverUrl" class="pa-cover" :src="analysis.coverUrl" referrerpolicy="no-referrer" />
+            <div v-else class="pa-cover ph">📝</div>
+            <div class="pa-meta">
+              <div class="pa-title">{{ analysis.title || '(无标题)' }}</div>
+              <div class="pa-sub">
+                曝光 {{ fmt(analysis.metrics?.exposure) }} · 阅读 {{ fmt(analysis.metrics?.views) }} · 互动
+                {{ fmt(analysis.metrics?.engage) }}
+              </div>
+              <a
+                class="pa-link"
+                :href="`https://www.xiaohongshu.com/explore/${analysis.noteId}`"
+                target="_blank"
+                rel="noreferrer"
+                >查看笔记原文 ↗</a
+              >
+            </div>
+          </div>
+          <a-alert
+            v-if="!analysis.contentFetched"
+            type="warning"
+            show-icon
+            message="正文抓取失败：内容/文末引导维度基于标题与封面拆解，可稍后点「重新分析」重试"
+            style="margin-bottom: 10px"
+          />
+          <div v-for="d in noteDimList" :key="d.key" class="pa-block">
+            <div class="pa-label">{{ d.label }}</div>
+            <div class="pa-text" v-html="fmtDim(analysis.dims?.[d.key])"></div>
+          </div>
+          <div v-if="analysis.content || analysis.tags?.length" class="pa-block">
+            <div class="pa-label">笔记原文</div>
+            <div class="pa-raw">{{ analysis.content }}<template v-if="analysis.tags?.length"> {{ analysis.tags.map((t) => `#${t}`).join(' ') }}</template></div>
+          </div>
+          <div class="pa-foot">
+            <span class="sync-time">生成于 {{ fmtTime(analysis.generatedAt) }}{{ analysis.cached ? '（缓存）' : '' }}</span>
+            <a-button size="small" :loading="analyzing" @click="openAnalysis({ noteId: analysis.noteId, title: analysis.title }, true)">重新分析</a-button>
+          </div>
+        </div>
+        <a-empty v-else-if="!analyzing" description="点击笔记卡片上的「AI 分析」生成拆解" :image-style="{ height: '40px' }" />
+      </a-spin>
+    </a-drawer>
   </PageWrapper>
 </template>
 
@@ -302,7 +414,7 @@ import { message } from 'ant-design-vue';
 import dayjs from 'dayjs';
 import PageWrapper from '../../components/PageWrapper.vue';
 import { exportExcel } from '../../utils/excel';
-import { getAiPushOverview, triggerAiPushSync } from '../../api/kox';
+import { getAiPushOverview, triggerAiPushSync, analyzeAiPushNote, analyzeAiPushTop } from '../../api/kox';
 import { useAuthStore } from '../../stores/auth';
 
 const auth = useAuthStore();
@@ -500,6 +612,82 @@ function openNote(n) {
   }
   if (n.noteUrl) window.open(n.noteUrl, '_blank');
   else message.info('该笔记暂无链接');
+}
+
+// ── 单篇四维拆解（标题/内容/文末引导/配图）──
+const drawerOpen = ref(false);
+const analyzing = ref(false);
+const analysis = ref(null);
+const noteDimList = [
+  { key: 'title', label: '标题' },
+  { key: 'content', label: '内容' },
+  { key: 'ending', label: '文末引导' },
+  { key: 'images', label: '配图' },
+];
+
+async function openAnalysis(n, refresh = false) {
+  if (!n.noteId) {
+    message.info('该笔记暂无笔记ID，无法分析');
+    return;
+  }
+  drawerOpen.value = true;
+  analyzing.value = true;
+  if (!refresh) analysis.value = null;
+  try {
+    const res = await analyzeAiPushNote({ brandId: 6, noteId: n.noteId, refresh });
+    analysis.value = res;
+  } catch (e) {
+    message.error(e.message || '分析失败，请重试');
+    if (!analysis.value) drawerOpen.value = false;
+  } finally {
+    analyzing.value = false;
+  }
+}
+
+// ── 优质笔记共性分析（曝光+阅读+互动综合分 Top10）──
+const topAnalyzing = ref(false);
+const topData = ref(null);
+const topDimList = [
+  { key: 'overview', label: '总述' },
+  { key: 'title', label: '标题' },
+  { key: 'content', label: '内容' },
+  { key: 'ending', label: '文末引导' },
+  { key: 'images', label: '配图' },
+  { key: 'suggestion', label: '可复用建议' },
+];
+const topColumns = [
+  { title: '#', key: 'rank', width: 36 },
+  { title: '标题', key: 'title', ellipsis: true },
+  { title: 'KOS账号', dataIndex: 'kosUserName', key: 'kosUserName', width: 130, ellipsis: true },
+  { title: '曝光', key: 'exposure', width: 80, align: 'right', customRender: ({ record }) => fmt(record.exposure) },
+  { title: '阅读', key: 'views', width: 80, align: 'right', customRender: ({ record }) => fmt(record.views) },
+  { title: '互动', key: 'engage', width: 70, align: 'right', customRender: ({ record }) => fmt(record.engage) },
+  { title: '综合分', dataIndex: 'score', key: 'score', width: 70, align: 'right' },
+];
+const ratio = (a, b) => (b ? `${(a / b).toFixed(1)}x` : '-');
+
+async function runTopAnalysis(refresh = false) {
+  topAnalyzing.value = true;
+  try {
+    const res = await analyzeAiPushTop({ brandId: 6, ...rangeParams(), topic: topicFilter.value || undefined, refresh });
+    topData.value = res;
+  } catch (e) {
+    message.error(e.message || '优质笔记分析失败，请重试');
+  } finally {
+    topAnalyzing.value = false;
+  }
+}
+
+// 拆解文本渲染：先转义，再高亮【公式】（黄底）、**加粗**、换行
+function fmtDim(text) {
+  if (!text) return '<span style="color:#94a3b8">（无内容）</span>';
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/【([^】]+)】/g, '<span class="hl">【$1】</span>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\n/g, '<br>');
 }
 
 // 下载：按当前 tab/筛选/排序导出 Excel
@@ -814,6 +1002,139 @@ onMounted(reload);
   align-items: center;
   justify-content: center;
   font-size: 40px;
+}
+
+/* 卡片封面上的 AI 分析入口：悬停显形，与 ai-tag/dead-tag 错层 */
+.analyze-btn {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  border: none;
+  background: linear-gradient(to top, rgba(15, 23, 42, 0.82), rgba(15, 23, 42, 0.55));
+  color: #fff;
+  font-size: 12px;
+  line-height: 26px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s;
+  padding: 0;
+}
+
+.card:hover .analyze-btn { opacity: 1; }
+
+.analyze-btn:hover { background: linear-gradient(to top, rgba(99, 102, 241, 0.9), rgba(99, 102, 241, 0.6)); }
+
+.analyze-btn:disabled { cursor: not-allowed; }
+
+/* 拆解结果纸面：仿拆解模板（米色底 + 黑字 + 黄底高亮公式行） */
+.analysis-paper {
+  background: #fdf9f0;
+  border: 1px solid #f0e6d2;
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+
+.pa-head {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.pa-cover {
+  width: 72px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: 8px;
+  background: #f1f5f9;
+  flex: none;
+}
+
+.pa-cover.ph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+}
+
+.pa-meta { min-width: 0; }
+
+.pa-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #1e293b;
+  line-height: 1.5;
+}
+
+.pa-sub { font-size: 12px; color: #64748b; margin-top: 4px; }
+
+.pa-link { font-size: 12px; margin-top: 6px; display: inline-block; }
+
+.pa-block { margin-bottom: 12px; }
+
+.pa-block:last-child { margin-bottom: 0; }
+
+.pa-label {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+  background: #1e293b;
+  border-radius: 4px;
+  padding: 1px 8px;
+  margin-bottom: 6px;
+}
+
+.pa-text {
+  font-size: 13px;
+  color: #2b2b2b;
+  line-height: 1.85;
+}
+
+/* 黄底高亮：拆解公式行（【】包住的部分） */
+.pa-text :deep(.hl),
+.analysis-paper :deep(.hl) {
+  background: linear-gradient(transparent 58%, #ffe08a 42%);
+  padding: 0 2px;
+  font-weight: 600;
+}
+
+.pa-raw {
+  font-size: 12px;
+  color: #78716c;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pa-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px dashed #e7ddc8;
+}
+
+/* 优质笔记分析面板 */
+.top-panel { margin-bottom: 18px; }
+
+.top-contrast {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+  color: #475569;
+  margin-bottom: 8px;
+}
+
+.top-table :deep(.ant-table-thead > tr > th) {
+  padding: 6px 8px;
+}
+
+.top-table :deep(.ant-table-tbody > tr > td) {
+  padding: 5px 8px;
 }
 
 .ai-tag {
