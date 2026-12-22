@@ -572,11 +572,17 @@ export class AiPushService {
         this.logger.log(
           `XHS探活标死 material=${r.materialId} "${(r.title ?? '').slice(0, 24)}" ${r.noteId}（${cand.why}；笔记页 404）`,
         );
+      } else if (verdict === 'dead') {
+        this.logger.log(`XHS探活复检确认死 material=${r.materialId} ${r.noteId}（${cand.why}）`);
       } else if (verdict === 'alive' && r.isDead && r.deadBy === 'probe') {
         await this.prisma.partnerPushNote
           .update({ where: { id: r.id }, data: { isDead: false, deadBy: null } })
           .catch(() => undefined);
         this.logger.log(`XHS探活撤标 material=${r.materialId} ${r.noteId}（笔记页可正常打开，${cand.why}）`);
+      } else if (verdict === 'alive') {
+        this.logger.log(`XHS探活确认活 material=${r.materialId} ${r.noteId}（${cand.why}；0曝光疑点排除）`);
+      } else if (verdict === 'unknown') {
+        this.logger.log(`XHS探活未定性 material=${r.materialId} ${r.noteId}（${cand.why}；跳转/网络异常，留待下轮）`);
       }
       await new Promise((ok) => setTimeout(ok, 2500));
     }
