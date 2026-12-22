@@ -394,4 +394,160 @@ export class NoteAnalysisService {
     this.logger.log(`优质笔记共性分析完成 brand${brandId} 范围${cands.length}篇 Top10正文命中${okDossiers}/10`);
     return { ...payload, cached: false, generatedAt: new Date().toISOString() };
   }
+
+  // ── 按内容目标（种草/转化）的板块拆解：全量该目标笔记中综合分 Top10 的共性写作公式 ──
+  //  口径与内容工厂 AI 生产侧一致（PartnerPushNote.goal ← 选题底表 noteGoal）；
+  //  板块=全量概览语义（不随页面日期/话题筛选），缓存 12h。
+  async analyzeGoal(brandId: number, goal: string, refresh = false) {
+    if (goal !== '种草' && goal !== '转化') throw new Error('goal 参数须为「种草」或「转化」');
+    const cacheKey = `goal:${brandId}:${goal}`;
+    if (!refresh) {
+      const cached = await this.prisma.partnerPushAnalysis.findUnique({ where: { cacheKey } });
+      if (cached && Date.now() - cached.updatedAt.getTime() < 12 * 3600 * 1000) {
+        return { ...(cached.payload as object), cached: true, generatedAt: cached.updatedAt.toISOString() };
+      }
+    }
+
+    const pushRows = await this.prisma.partnerPushNote.findMany({
+      where: { brandId, noteId: { not: null }, isDead: false, goal },
+      select: { noteId: true, title: true, topicTags: true, kosUserName: true },
+    });
+    const koxRows = await this.prisma.koxNote.findMany({
+      where: { brandId, noteId: { in: pushRows.map((r) => r.noteId!) } },
+      select: { noteId: true, exposure: true, views: true, likes: true, collects: true, comments: true, shares: true, engageCnt: true, publishTime: true },
+    });
+    const koxMap = new Map(koxRows.map((k) => [k.noteId, k]));
+    const engageOf = (k: (typeof koxRows)[number]) =>
+      k.engageCnt && k.engageCnt > 0 ? k.engageCnt : (k.likes ?? 0) + (k.collects ?? 0) + (k.comments ?? 0) + (k.shares ?? 0);
+
+    interface Cand {
+      noteId: string;
+      title: string;
+      kosUserName: string | null;
+      topicTags: string[];
+      exposure: number;
+      views: number;
+      engage: number;
+      publishTime: string | null;
+    }
+    const cands: Cand[] = pushRows.map((r) => {
+      const k = koxMap.get(r.noteId!);
+      return {
+        noteId: r.noteId!,
+        title: r.title ?? '(无标题)',
+        kosUserName: r.kosUserName,
+        topicTags: r.topicTags ?? [],
+        exposure: k?.exposure ?? 0,
+        views: k?.views ?? 0,
+        engage: k ? engageOf(k) : 0,
+        publishTime: k?.publishTime?.toISOString() ?? null,
+      };
+    });
+    if (!cands.length) throw new Error(`当前没有「${goal}」目标的已发布笔记（选题底表匹配后自动出现）`);
+
+    const maxE = Math.max(...cands.map((c) => c.exposure), 1);
+    const maxV = Math.max(...cands.map((c) => c.views), 1);
+    const maxG = Math.max(...cands.map((c) => c.engage), 1);
+    for (const c of cands) {
+      (c as Cand & { score: number }).score = Math.round(((0.4 * c.exposure) / maxE + (0.3 * c.views) / maxV + (0.3 * c.engage) / maxG) * 1000) / 10;
+    }
+    const top = [...cands].sort((a, b) => (b as Cand & { score: number }).score - (a as Cand & { score: number }).score).slice(0, 10) as (Cand & { score: number })[];
+    const avg = (sel: (c: Cand) => number) => (cands.length ? Math.round(cands.reduce((s, c) => s + sel(c), 0) / cands.length) : 0);
+
+    const dossiers: string[] = [];
+    const topNotes: Array<Cand & { score: number; content: string; tags: string[]; coverDesc: string; coverUrl: string | null }> = [];
+    for (let i = 0; i < top.length; i++) {
+      const t = top[i];
+      const scrape = await this.scrapeByNoteId(brandId, t.noteId);
+      const coverDesc = i < 8 ? await this.describeCover(scrape?.coverUrl ?? '') : '';
+      const entry = { ...t, content: scrape?.content ?? '', tags: scrape?.tags ?? [], coverDesc, coverUrl: scrape?.coverUrl ?? null };
+      topNotes.push(entry);
+      dossiers.push(
+        [
+          `${i + 1}. 《${scrape?.title || t.title}》（${t.kosUserName ?? '-'}｜${t.topicTags.join('、') || '未分类'}）`,
+          `数据：曝光 ${t.exposure.toLocaleString()} / 阅读 ${t.views.toLocaleString()} / 互动 ${t.engage.toLocaleString()}`,
+          scrape?.content
+            ? `正文：${scrape.content.slice(0, 500)}${scrape.tags.length ? ` 话题：${scrape.tags.map((x) => `#${x}`).join(' ')}` : ''}`
+            : '正文：（获取失败）',
+          coverDesc ? `封面：${coverDesc}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      );
+      if (i < top.length - 1) await new Promise((ok) => setTimeout(ok, 1200));
+    }
+
+    const goalLens =
+      goal === '种草'
+        ? {
+            intro: '种草笔记的使命是激发兴趣、建立好感与向往，让用户「想要这台车/这种生活方式」：靠场景代入、情绪共鸣、审美与体验描述，而不是报价和政策。',
+            titleAsk: '标题公式侧重：人群/场景标签 + 车型卖点 + 情绪或体验价值词（如「开了才知道」「后悔没早买」），怎么勾起「想看看」的冲动。',
+            contentAsk: '内容公式侧重：痛点或场景引入 → 卖点/体验讲解（颜色、内饰、智能、续航等）→ 风格化描述与生活代入 的推进结构。',
+            endingAsk: '文末引导侧重：互动提问（求意见/二选一）、收藏备用、关注看更多等轻量互动指令，而非报价留资。',
+            imageAsk: '配图公式侧重：真实感/氛围感封面、车身美学构图、色调风格、文字设计如何服务「种草氛围」。',
+          }
+        : {
+            intro: '转化笔记的使命是促成行动：算账对比、政策钩子、限时权益、留资到店指令，让用户「现在就问/现在就订」。',
+            titleAsk: '标题公式侧重：人群 + 车型/政策 + 行动指令或利益点（如「12月政策」「补贴」「下订」），怎么把「能省多少/怎么操作」说进标题。',
+            contentAsk: '内容公式侧重：政策/权益拆解 → 价格对比算账 → 购买路径与门槛 → 行动指引 的推进结构。',
+            endingAsk: '文末引导侧重：留资、私信、到店预约、限时紧迫感等明确行动指令。',
+            imageAsk: '配图公式侧重：政策海报式封面、数字/权益大字、对比表格等让利益点一眼可读的设计。',
+          };
+
+    const system = [
+      `你是小红书内容策略分析师，为汽车经销商运营团队做笔记复盘。下面是账号矩阵中「${goal}」类笔记里表现最好的 10 篇（按 曝光+阅读+互动 综合分排序）。${goalLens.intro}`,
+      '请提炼这批笔记的共性写作公式，严格输出一个 JSON 对象（双引号字符串，不要反引号/代码块），四个键：title、content、ending、images，值都是纯文本（用 \\n 换行）。',
+      '每个维度第一行以【】给出共性公式命名（如【标题公式：人群+车型+行动指令】），随后 2~5 行拆解：公式构成、多篇笔记中的具体印证（引用真实标题/正文片段）、可复用要点。',
+      '风格：干货拆解，具体引用输入中的真实内容，禁止空话；每个维度不超过 220 字。',
+      '不要输出 JSON 以外的任何文字。',
+    ].join('\n');
+    const user = [
+      `以下是「${goal}」目标全部 ${cands.length} 篇已发布笔记（全量篇均：曝光 ${avg((c) => c.exposure).toLocaleString()} / 阅读 ${avg((c) => c.views).toLocaleString()} / 互动 ${avg((c) => c.engage).toLocaleString()}）中综合分 Top10：`,
+      '',
+      dossiers.join('\n\n'),
+      '',
+      '四个维度的拆解要求：',
+      `1. title：${goalLens.titleAsk}`,
+      `2. content：${goalLens.contentAsk}`,
+      `3. ending：${goalLens.endingAsk}`,
+      `4. images：${goalLens.imageAsk}`,
+    ].join('\n');
+
+    const dims = await this.ai.chatJson<NoteDims>(system, user, 0.4, 2000, { brandId });
+    if (!dims?.title) throw new Error('LLM 输出解析失败，请重试');
+
+    const payload = {
+      goal,
+      scope: { total: cands.length },
+      contrast: {
+        top: {
+          exposure: Math.round(top.reduce((s, t) => s + t.exposure, 0) / top.length),
+          views: Math.round(top.reduce((s, t) => s + t.views, 0) / top.length),
+          engage: Math.round(top.reduce((s, t) => s + t.engage, 0) / top.length),
+        },
+        all: { exposure: avg((c) => c.exposure), views: avg((c) => c.views), engage: avg((c) => c.engage) },
+      },
+      topNotes: topNotes.map((t) => ({
+        noteId: t.noteId,
+        title: t.title,
+        kosUserName: t.kosUserName,
+        topicTags: t.topicTags,
+        exposure: t.exposure,
+        views: t.views,
+        engage: t.engage,
+        score: t.score,
+        publishTime: t.publishTime,
+        coverUrl: t.coverUrl,
+      })),
+      dims,
+    };
+    await this.prisma.partnerPushAnalysis.upsert({
+      where: { cacheKey },
+      create: { brandId, cacheKey, kind: 'goal', payload, model: 'llm' },
+      update: { payload, updatedAt: new Date() },
+    });
+    const okDossiers = topNotes.filter((t) => t.content).length;
+    this.logger.log(`「${goal}」板块拆解完成 brand${brandId} 全量${cands.length}篇 Top10正文命中${okDossiers}/10`);
+    return { ...payload, cached: false, generatedAt: new Date().toISOString() };
+  }
 }

@@ -898,6 +898,8 @@ model PartnerPushNote {
   topicTags         String[] @default([])
   // 目标人群标签（底表导入：笔记→细分人群映射，人群总结表数据源；同步不触碰）
   audienceTags      String[] @default([])
+  // 内容目标（种草/转化）：选题底表 noteGoal 按标题匹配写入，与内容工厂 WritingStrategy.goal 口径一致
+  goal              String?
   // UID 核对判定：平台挂的 noteId 已从组织视图消失（KOS 删帖）且无重发替代；
   // 48h 内新笔记跳过判定（视图收录延迟保护），页面显示「已删除」不再挂死链
   isDead           Boolean  @default(false)

@@ -75,3 +75,7 @@ export const analyzeAiPushNote = (data) =>
 export const analyzeAiPushTop = (data) =>
   // Top10 逐篇抓正文（限速）+ 封面视觉 + 共性分析，全程约 1~3 分钟（12h 缓存）
   request.post('/kox/ai-push/analyze-top', data, { timeout: 300000 });
+
+export const analyzeAiPushGoal = (data) =>
+  // 种草/转化板块拆解：该目标 Top10 逐篇抓正文 + 封面视觉 + 共性分析，全程约 1~3 分钟（12h 缓存）
+  request.post('/kox/ai-push/analyze-goal', data, { timeout: 300000 });

@@ -250,26 +250,32 @@ export class AiPushService {
     return (s ?? '').replace(/\s+/g, '').toLowerCase();
   }
 
-  /** 底表自动打标：topicTags 为空的行按标题匹配 PartnerPushTopicRule，写入选题/人群标签 */
+  /** 底表自动打标：未打标行按标题匹配 PartnerPushTopicRule，写入选题/人群标签 + goal（种草/转化）。
+   *  已打标但 goal 为空的行（goal 列后加的历史行）也重新匹配补 goal；底表 noteGoal 更新后同样自愈 */
   private async applyTopicRules(brandId: number): Promise<number> {
     const rules = await this.prisma.partnerPushTopicRule.findMany({ where: { brandId } });
     if (!rules.length) return 0;
     const byExact = new Map(rules.map((r) => [r.title, r]));
     const byNorm = new Map(rules.map((r) => [AiPushService.normTitle(r.title), r]));
     const rows = await this.prisma.partnerPushNote.findMany({
-      where: { brandId, topicTags: { isEmpty: true } },
-      select: { id: true, title: true },
+      where: { brandId, OR: [{ topicTags: { isEmpty: true } }, { goal: null }] },
+      select: { id: true, title: true, topicTags: true, audienceTags: true, goal: true },
     });
     let tagged = 0;
     for (const row of rows) {
       const t = row.title ?? '';
       const rule = byExact.get(t) ?? byNorm.get(AiPushService.normTitle(t));
       if (!rule) continue;
+      const freshTags = row.topicTags.length === 0;
+      const freshAudience = row.audienceTags.length === 0 && !!rule.audience;
+      const freshGoal = !row.goal && !!rule.noteGoal;
+      if (!freshTags && !freshAudience && !freshGoal) continue;
       await this.prisma.partnerPushNote.update({
         where: { id: row.id },
         data: {
-          topicTags: [rule.topic],
-          ...(rule.audience ? { audienceTags: [rule.audience] } : {}),
+          ...(freshTags ? { topicTags: [rule.topic] } : {}),
+          ...(freshAudience ? { audienceTags: [rule.audience!] } : {}),
+          ...(freshGoal ? { goal: rule.noteGoal! } : {}),
         },
       });
       tagged += 1;
@@ -853,6 +859,7 @@ export class AiPushService {
           kosUserName: r.kosUserName,
           topicTags: r.topicTags,
           audienceTags: r.audienceTags,
+          goal: r.goal,
           isDead: r.isDead,
           pushStatus: r.pushStatus,
           statusName: PUSH_STATUS_NAMES[r.pushStatus ?? 0] ?? `状态${r.pushStatus ?? '?'}`,
@@ -899,13 +906,15 @@ export class AiPushService {
       .sort((a, b) => b[1] - a[1])
       .map(([name, count]) => ({ name, count }));
 
-    // 内容与人群总结（口径=全部已发布笔记的当前累计表现，不受本页日期/话题/账号筛选影响）
-    // 标签未导入时归入「未分类」，底表导入后自动按选题/人群拆分
-    const mkBreakdown = (tagOf: (r: (typeof published)[number]) => string[]) => {
+    // 内容目标总结（口径=全部已发布笔记的当前累计表现，不受本页日期/话题/账号筛选影响）
+    // goal=种草/转化 来自选题底表 noteGoal 按标题匹配，与内容工厂 AI 生产侧（WritingStrategy.goal）口径一致；
+    // 未匹配底表的笔记归「未分类」，两个板块各自只统计自己目标下的笔记
+    const mkGoalBreakdown = (goal: string) => {
       const m = new Map<string, { notes: number; exposure: number; reads: number; interacts: number }>();
       for (const r of published) {
+        if (r.goal !== goal) continue;
         const k = koxMap.get(r.noteId!);
-        const tags = tagOf(r).filter(Boolean);
+        const tags = (r.topicTags ?? []).filter(Boolean);
         for (const t of tags.length ? tags : ['未分类']) {
           const cur = m.get(t) ?? { notes: 0, exposure: 0, reads: 0, interacts: 0 };
           cur.notes += 1;
@@ -919,35 +928,54 @@ export class AiPushService {
         .map(([name, v]) => ({ name, notes: v.notes, exposure: v.exposure, reads: v.reads, interacts: v.interacts, avgReads: v.notes ? v.reads / v.notes : 0 }))
         .sort((a, b) => b.reads - a.reads || b.notes - a.notes);
     };
-    const topicBreakdown = mkBreakdown((r) => r.topicTags ?? []);
-    const audienceBreakdown = mkBreakdown((r) => r.audienceTags ?? []);
+    const goalStats = (goal: string) => {
+      let notes = 0;
+      let exposure = 0;
+      let reads = 0;
+      let interacts = 0;
+      for (const r of published) {
+        if (r.goal !== goal) continue;
+        const k = koxMap.get(r.noteId!);
+        notes += 1;
+        exposure += k?.exposure ?? 0;
+        reads += k?.views ?? 0;
+        interacts += engageOf(k);
+      }
+      return { notes, exposure, reads, interacts, avgReads: notes ? Math.round(reads / notes) : 0 };
+    };
 
     const num = (n: number) => Math.round(n).toLocaleString('zh-CN');
-    const mkInsight = (rows: typeof topicBreakdown, totalReads: number, dimension: string): string => {
-      if (!rows.length || !published.length) return '';
+    const mkGoalInsight = (goal: string, rows: ReturnType<typeof mkGoalBreakdown>, stats: ReturnType<typeof goalStats>): string => {
+      if (!stats.notes) return `${goal}笔记：底表暂未匹配到该目标的笔记（选题底表更新并同步后自动出现）。`;
       const top = rows[0];
-      const lead = `共 ${published.length} 篇已发布笔记，覆盖 ${rows.length} 个${dimension}方向。`;
-      if (totalReads <= 0) {
-        return `${lead}表现数据待回填（T+1），当前${dimension}最多的是「${top.name}」${top.notes} 篇。`;
+      const lead = `${goal}笔记 ${stats.notes} 篇，覆盖 ${rows.length} 个选题方向`;
+      if (stats.reads <= 0) {
+        return `${lead}。表现数据待回填（T+1），篇数最多的是「${top?.name ?? '-'}」${top?.notes ?? 0} 篇。`;
       }
-      const pct = Math.round((top.reads / totalReads) * 100);
+      const pct = Math.round(((top?.reads ?? 0) / stats.reads) * 100);
       const parts = [
-        `「${top.name}」是当前主要阅读来源：${top.notes} 篇带来 ${num(top.reads)} 次阅读（占 ${pct}%，篇均 ${num(top.avgReads)}）`,
+        `「${top.name}」是主要阅读来源：${top.notes} 篇带来 ${num(top.reads)} 次阅读（占 ${pct}%，篇均 ${num(top.avgReads)}）`,
       ];
       const topInteract = [...rows].sort((a, b) => b.interacts - a.interacts)[0];
       if (topInteract && topInteract.interacts > 0 && topInteract.name !== top.name) {
-        parts.push(`互动则集中在「${topInteract.name}」（${num(topInteract.interacts)} 次）`);
+        parts.push(`互动集中在「${topInteract.name}」（${num(topInteract.interacts)} 次）`);
       }
-      return lead + parts.join('；') + '。';
+      return lead + '：' + parts.join('；') + '。';
     };
-    const sumReads = (rows: typeof topicBreakdown) => rows.reduce((s, r) => s + r.reads, 0);
-    const contentInsight = mkInsight(topicBreakdown, sumReads(topicBreakdown), '选题');
-    const audienceInsight = mkInsight(audienceBreakdown, sumReads(audienceBreakdown), '人群');
+    const goalBreakdowns = { seeding: mkGoalBreakdown('种草'), conversion: mkGoalBreakdown('转化') };
+    const goalSummary = {
+      seeding: goalStats('种草'),
+      conversion: goalStats('转化'),
+      unclassified: published.filter((r) => r.goal !== '种草' && r.goal !== '转化').length,
+    };
+    const goalInsight = {
+      seeding: mkGoalInsight('种草', goalBreakdowns.seeding, goalSummary.seeding),
+      conversion: mkGoalInsight('转化', goalBreakdowns.conversion, goalSummary.conversion),
+    };
 
     return {
       summary, accounts, notes, unpublishedList, topics, configured: !!config?.cookie,
-      contentInsight, audienceInsight,
-      breakdowns: { topic: topicBreakdown, audience: audienceBreakdown },
+      goalSummary, goalInsight, goalBreakdowns,
     };
   }
 }

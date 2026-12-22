@@ -51,6 +51,14 @@ export class KoxController {
     return this.noteAnalysisService.analyzeTop(brandId, body?.start, body?.end, body?.topic, body?.refresh === true);
   }
 
+  /** 按内容目标（种草/转化）的板块拆解：该目标全量笔记综合分 Top10 的共性公式，12h 缓存 */
+  @Post('kox/ai-push/analyze-goal')
+  analyzeGoal(@Body() body: { brandId?: number; goal?: string; refresh?: boolean }) {
+    if (!body?.goal) throw new BadRequestException('goal 不能为空');
+    const brandId = body.brandId ?? 6;
+    return this.noteAnalysisService.analyzeGoal(brandId, body.goal, body.refresh === true);
+  }
+
   @Post('kox/ai-push/sync')
   async aiPushSync(@Body() body: { brandId?: number }) {
     const brandId = body?.brandId ?? 6;

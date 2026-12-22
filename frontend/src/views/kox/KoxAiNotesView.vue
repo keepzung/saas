@@ -100,33 +100,59 @@
         </div>
       </div>
 
-      <!-- 内容与人群总结：全部已发布笔记的当前累计表现，不受下方筛选影响（底表导入后自动按选题/人群拆分） -->
+      <!-- 种草 / 转化拆解：按 AI 生产侧目标口径分组（选题底表 noteGoal），全量概览不受下方筛选影响 -->
       <div class="section-title insight-title">
-        内容与人群总结
-        <span class="muted">{{ s.publishedCount }} 篇已发布 · 全量概览（下方筛选不改变本段总结）</span>
+        种草 / 转化拆解
+        <span class="muted">
+          {{ s.publishedCount }} 篇已发布 · 分类与 AI 生产「种草 / 转化」口径一致 · 未分类 {{ gs.unclassified }} 篇 · 全量概览（下方筛选不改变本段）
+        </span>
       </div>
       <div class="insight-grid">
-        <div class="insight-panel">
-          <div class="insight-head">内容类型分析<span class="muted">按笔记选题归类</span></div>
-          <p v-if="data.contentInsight" class="insight-text">{{ data.contentInsight }}</p>
+        <div v-for="g in goalPanels" :key="g.key" class="insight-panel">
+          <div class="insight-head">
+            {{ g.goal }}<span class="muted">按选题目标归类</span>
+            <a-button
+              size="small"
+              type="primary"
+              style="margin-left: auto"
+              :loading="goalAnalyzing[g.key]"
+              :disabled="!gs[g.key]?.notes"
+              @click="runGoalAnalysis(g)"
+              >{{ goalData[g.key] ? '重新生成' : '生成分析' }}</a-button
+            >
+          </div>
+          <p v-if="gi[g.key]" class="insight-text">{{ gi[g.key] }}</p>
+          <div v-if="gs[g.key]?.notes" class="top-contrast goal-line">
+            {{ gs[g.key].notes }} 篇 · 曝光 {{ fmt(gs[g.key].exposure) }} · 阅读 {{ fmt(gs[g.key].reads) }} · 互动
+            {{ fmt(gs[g.key].interacts) }} · 篇均阅读 {{ fmt(gs[g.key].avgReads) }}
+          </div>
           <a-table
             size="small"
-            :data-source="data.breakdowns?.topic ?? []"
+            :data-source="gb[g.key] ?? []"
             :columns="breakdownColumns"
             :pagination="false"
             row-key="name"
           />
-        </div>
-        <div class="insight-panel">
-          <div class="insight-head">目标人群分析<span class="muted">按细分人群归类</span></div>
-          <p v-if="data.audienceInsight" class="insight-text">{{ data.audienceInsight }}</p>
-          <a-table
-            size="small"
-            :data-source="data.breakdowns?.audience ?? []"
-            :columns="breakdownColumns"
-            :pagination="false"
-            row-key="name"
-          />
+          <div v-if="goalData[g.key]" class="analysis-paper" style="margin-top: 12px">
+            <div class="top-contrast" style="margin-bottom: 8px">
+              Top10 篇均：曝光 {{ fmt(goalData[g.key].contrast.top.exposure) }} · 阅读
+              {{ fmt(goalData[g.key].contrast.top.views) }} · 互动 {{ fmt(goalData[g.key].contrast.top.engage) }}
+              <span class="muted" style="margin-left: 4px">
+                （{{ g.goal }}全部 {{ goalData[g.key].scope.total }} 篇篇均的
+                {{ ratio(goalData[g.key].contrast.top.exposure, goalData[g.key].contrast.all.exposure) }} /
+                {{ ratio(goalData[g.key].contrast.top.views, goalData[g.key].contrast.all.views) }} /
+                {{ ratio(goalData[g.key].contrast.top.engage, goalData[g.key].contrast.all.engage) }} 倍）
+              </span>
+              <span class="sync-time" style="margin-left: auto">生成于 {{ fmtTime(goalData[g.key].generatedAt) }}（缓存12小时）</span>
+            </div>
+            <div v-for="d in noteDimList" :key="d.key" class="pa-block">
+              <div class="pa-label">{{ d.label }}</div>
+              <div class="pa-text" v-html="fmtDim(goalData[g.key].dims?.[d.key])"></div>
+            </div>
+          </div>
+          <p v-else-if="!goalAnalyzing[g.key]" class="insight-text" style="margin: 6px 0 0">
+            点击「生成分析」抓取{{ g.goal }}笔记 Top10 的正文与封面并提炼写作公式（约 1~3 分钟，结果缓存 12 小时）。
+          </p>
         </div>
       </div>
 
@@ -320,12 +346,6 @@
             @{{ n.kosUserName || '未知账号' }}
             <span class="pub-time">{{ fmtDate(n.publishTime) }}</span>
           </div>
-          <div v-if="n.topicTags && n.topicTags.length" class="topic-row">
-            <span v-for="t in n.topicTags" :key="t" class="topic-tag" :title="t">{{ t }}</span>
-          </div>
-          <div v-if="n.audienceTags && n.audienceTags.length" class="topic-row">
-            <span v-for="t in n.audienceTags" :key="t" class="topic-tag audience" :title="t">{{ t }}</span>
-          </div>
           <div v-if="n.metrics" class="metrics">
             <template v-if="n.metrics.likes || n.metrics.comments || n.metrics.collects || n.metrics.shares">
               <span>♡ {{ fmt(n.metrics.likes) }}</span>
@@ -414,7 +434,7 @@ import { message } from 'ant-design-vue';
 import dayjs from 'dayjs';
 import PageWrapper from '../../components/PageWrapper.vue';
 import { exportExcel } from '../../utils/excel';
-import { getAiPushOverview, triggerAiPushSync, analyzeAiPushNote, analyzeAiPushTop } from '../../api/kox';
+import { getAiPushOverview, triggerAiPushSync, analyzeAiPushNote, analyzeAiPushTop, analyzeAiPushGoal } from '../../api/kox';
 import { useAuthStore } from '../../stores/auth';
 
 const auth = useAuthStore();
@@ -442,10 +462,19 @@ const data = ref({
   unpublishedList: [],
   topics: [],
   configured: false,
-  contentInsight: '',
-  audienceInsight: '',
-  breakdowns: { topic: [], audience: [] },
+  goalSummary: { seeding: null, conversion: null, unclassified: 0 },
+  goalInsight: { seeding: '', conversion: '' },
+  goalBreakdowns: { seeding: [], conversion: [] },
 });
+
+// 种草/转化板块（seeding=种草 conversion=转化），gs/gi/gb = 各目标汇总/解读/选题分布表
+const goalPanels = [
+  { key: 'seeding', goal: '种草' },
+  { key: 'conversion', goal: '转化' },
+];
+const gs = computed(() => ({ seeding: null, conversion: null, unclassified: 0, ...data.value.goalSummary }));
+const gi = computed(() => ({ seeding: '', conversion: '', ...data.value.goalInsight }));
+const gb = computed(() => ({ seeding: [], conversion: [], ...data.value.goalBreakdowns }));
 
 function emptySummary() {
   return {
@@ -525,7 +554,7 @@ const unpublishedColumns = [
   { title: '更新时间', key: 'updatedAt', width: 160, customRender: ({ text: _t, record }) => fmtTime(record.updatedAt) },
 ];
 
-// 内容类型/目标人群总结表（全量已发布口径）
+// 种草/转化板块内选题分布表（全量已发布口径，按目标过滤）
 const breakdownColumns = [
   { title: '分类', dataIndex: 'name', key: 'name', ellipsis: true },
   { title: '篇数', dataIndex: 'notes', key: 'notes', width: 56, align: 'right' },
@@ -678,6 +707,22 @@ async function runTopAnalysis(refresh = false) {
   }
 }
 
+// ── 种草/转化板块拆解（全量口径，12h 缓存）──
+const goalData = ref({ seeding: null, conversion: null });
+const goalAnalyzing = ref({ seeding: false, conversion: false });
+
+async function runGoalAnalysis(g, refresh = false) {
+  goalAnalyzing.value[g.key] = true;
+  try {
+    const res = await analyzeAiPushGoal({ brandId: 6, goal: g.goal, refresh });
+    goalData.value[g.key] = res;
+  } catch (e) {
+    message.error(e.message || `「${g.goal}」拆解失败，请重试`);
+  } finally {
+    goalAnalyzing.value[g.key] = false;
+  }
+}
+
 // 拆解文本渲染：先转义，再高亮【公式】（黄底）、**加粗**、换行
 function fmtDim(text) {
   if (!text) return '<span style="color:#94a3b8">（无内容）</span>';
@@ -778,8 +823,11 @@ onMounted(reload);
 
 .sync-time { color: #94a3b8; }
 
-/* 内容与人群总结：两栏聚合表 + 解读段 */
+/* 种草/转化总结：两栏板块（聚合表 + AI 拆解） */
 .insight-title { margin-top: 2px; }
+
+/* 板块内目标汇总行 */
+.goal-line { margin-top: 2px; }
 
 /* 全量指标视图：4 列，与漏斗卡区分（深色数字） */
 .totals-row {
@@ -1192,33 +1240,6 @@ onMounted(reload);
 }
 
 .pub-time { margin-left: 6px; }
-
-/* 话题分类标签（底表导入映射后展示） */
-.topic-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 2px 10px 0;
-}
-
-.topic-tag {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  background: #eef2ff;
-  color: #4f46e5;
-  font-size: 11px;
-  line-height: 18px;
-  padding: 0 8px;
-  border-radius: 9px;
-}
-
-/* 人群标签（青色系与话题区分） */
-.topic-tag.audience {
-  background: #ecfeff;
-  color: #0e7490;
-}
 
 .metrics {
   display: flex;
