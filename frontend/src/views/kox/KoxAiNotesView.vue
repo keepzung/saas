@@ -150,6 +150,9 @@
                     >{{ record.title }}</a
                   >
                 </template>
+                <template v-else-if="column.key === 'action'">
+                  <a-button size="small" @click.stop="openAnalysis(record)">分析</a-button>
+                </template>
               </template>
             </a-table>
             <div v-for="d in noteDimList" :key="d.key" class="pa-block" style="margin-top: 10px">
@@ -205,6 +208,9 @@
                   :title="record.title"
                   >{{ record.title }}</a
                 >
+              </template>
+              <template v-else-if="column.key === 'action'">
+                <a-button size="small" @click.stop="openAnalysis(record)">分析</a-button>
               </template>
             </template>
           </a-table>
@@ -692,6 +698,7 @@ const topColumns = [
   { title: '阅读', key: 'views', width: 80, align: 'right', customRender: ({ record }) => fmt(record.views) },
   { title: '互动', key: 'engage', width: 70, align: 'right', customRender: ({ record }) => fmt(record.engage) },
   { title: '综合分', dataIndex: 'score', key: 'score', width: 70, align: 'right' },
+  { title: '操作', key: 'action', width: 64 },
 ];
 // 种草/转化板块拆解样本表（半宽面板精简列，标题带笔记链接）
 const goalColumns = [
@@ -700,6 +707,7 @@ const goalColumns = [
   { title: '曝光', key: 'exposure', width: 68, align: 'right', customRender: ({ record }) => fmt(record.exposure) },
   { title: '阅读', key: 'views', width: 68, align: 'right', customRender: ({ record }) => fmt(record.views) },
   { title: '互动', key: 'engage', width: 58, align: 'right', customRender: ({ record }) => fmt(record.engage) },
+  { title: '操作', key: 'action', width: 60 },
 ];
 
 async function runTopAnalysis(refresh = false) {
@@ -1064,7 +1072,7 @@ onMounted(reload);
   font-size: 40px;
 }
 
-/* 卡片封面上的 AI 分析入口：悬停显形，与 ai-tag/dead-tag 错层 */
+/* 卡片封面上的 AI 分析入口：常显（悬停显形太隐蔽，12-23 用户找不到） */
 .analyze-btn {
   position: absolute;
   left: 0;
@@ -1076,12 +1084,8 @@ onMounted(reload);
   font-size: 12px;
   line-height: 26px;
   cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.15s;
   padding: 0;
 }
-
-.card:hover .analyze-btn { opacity: 1; }
 
 .analyze-btn:hover { background: linear-gradient(to top, rgba(99, 102, 241, 0.9), rgba(99, 102, 241, 0.6)); }
 
