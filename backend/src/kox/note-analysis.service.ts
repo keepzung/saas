@@ -554,38 +554,47 @@ export class NoteAnalysisService {
   // ── AI 目标分类兜底：底表未命中的已发布笔记，抓正文让 LLM 判种草/转化写回 goal ──
   // 选题底表标题命中是权威口径（applyTopicRules 先跑且可覆盖）；本方法只填 goal 为空的行。
   // 「未定」也落库防反复重试；无 noteUrl（T+1 走查未覆盖）的行本轮跳过下轮再试。
-  // 抓取防护（12-22 实测连续 ~50 页后 XHS 对服务器 IP 限流）：2.5s 限速 + 连续 5 次抓空即中止本轮。
-  async classifyGoals(brandId: number, limit = 25): Promise<{ pending: number; scraped: number; classified: number; undecided: number; throttled: boolean; remaining: number }> {
+  // 抓取防护（12-22 实测连续 ~50 页后 XHS 对服务器 IP 限流重定向 rednote.com）：2.5s 限速 + 连续 5 次抓空即中止本轮。
+  // titleOnly 模式：只按标题分类不抓正文（IP 被限流时的先手覆盖），拿不准的不写库留空，
+  // 待 IP 恢复后由正文模式精分（正文模式才允许落「未定」）。
+  async classifyGoals(brandId: number, limit = 25, titleOnly = false): Promise<{ pending: number; scraped: number; classified: number; undecided: number; throttled: boolean; remaining: number }> {
     const nullGoal = await this.prisma.partnerPushNote.findMany({
       where: { brandId, noteId: { not: null }, goal: null, isDead: false },
       select: { noteId: true, title: true },
     });
     if (!nullGoal.length) return { pending: 0, scraped: 0, classified: 0, undecided: 0, throttled: false, remaining: 0 };
-    // 只抓有新鲜 noteUrl 的（直构 URL 拿不到 og meta），防无 URL 行占满 take 名额饿死可抓行
-    const kox = await this.prisma.koxNote.findMany({
-      where: { brandId, noteId: { in: nullGoal.map((r) => r.noteId!) }, noteUrl: { not: null } },
-      select: { noteId: true },
-    });
-    const withUrl = new Set(kox.map((k) => k.noteId));
-    const cands = nullGoal.filter((r) => withUrl.has(r.noteId!)).slice(0, limit);
 
     const items: { noteId: string; title: string; content: string }[] = [];
-    let consecutiveMiss = 0;
     let throttled = false;
-    for (const r of cands) {
-      const scrape = await this.scrapeByNoteId(brandId, r.noteId!);
-      if (scrape?.content || scrape?.title) {
-        consecutiveMiss = 0;
-        items.push({ noteId: r.noteId!, title: scrape.title || r.title || '', content: (scrape.content ?? '').slice(0, 300) });
-      } else {
-        consecutiveMiss += 1;
-        if (consecutiveMiss >= 5) {
-          // 连续抓空 = IP 被限流（单篇偶发失败不会连着 5 次），中止本轮防止把封禁坐实
-          throttled = true;
-          break;
-        }
+    if (titleOnly) {
+      // 仅标题：不抓页面不依赖 noteUrl，直接全量进批（上限 400 防单请求过大）
+      for (const r of nullGoal.slice(0, 400)) {
+        items.push({ noteId: r.noteId!, title: r.title ?? '', content: '' });
       }
-      await new Promise((ok) => setTimeout(ok, 2500));
+    } else {
+      // 只抓有新鲜 noteUrl 的（直构 URL 拿不到 og meta），防无 URL 行占满 take 名额饿死可抓行
+      const kox = await this.prisma.koxNote.findMany({
+        where: { brandId, noteId: { in: nullGoal.map((r) => r.noteId!) }, noteUrl: { not: null } },
+        select: { noteId: true },
+      });
+      const withUrl = new Set(kox.map((k) => k.noteId));
+      const cands = nullGoal.filter((r) => withUrl.has(r.noteId!)).slice(0, limit);
+      let consecutiveMiss = 0;
+      for (const r of cands) {
+        const scrape = await this.scrapeByNoteId(brandId, r.noteId!);
+        if (scrape?.content || scrape?.title) {
+          consecutiveMiss = 0;
+          items.push({ noteId: r.noteId!, title: scrape.title || r.title || '', content: (scrape.content ?? '').slice(0, 300) });
+        } else {
+          consecutiveMiss += 1;
+          if (consecutiveMiss >= 5) {
+            // 连续抓空 = IP 被限流（单篇偶发失败不会连着 5 次），中止本轮防止把封禁坐实
+            throttled = true;
+            break;
+          }
+        }
+        await new Promise((ok) => setTimeout(ok, 2500));
+      }
     }
 
     let classified = 0;
@@ -612,6 +621,8 @@ export class NoteAnalysisService {
             const r = byIdx.get(j + 1) ?? (out?.results ?? [])[j];
             const noteId = r?.noteId && chunk.some((c) => c.noteId === r.noteId) ? r.noteId : chunk[j].noteId;
             const goal = r?.goal === '种草' || r?.goal === '转化' ? r.goal : '未定';
+            // 仅标题模式拿不准的不写库：留空等 IP 恢复后正文精分（正文模式才落「未定」防重试）
+            if (titleOnly && goal === '未定') continue;
             const res = await this.prisma.partnerPushNote.updateMany({
               where: { brandId, noteId, goal: null }, // 只填空：底表/前轮结果不被覆盖
               data: { goal },

@@ -59,12 +59,13 @@ export class KoxController {
     return this.noteAnalysisService.analyzeGoal(brandId, body.goal, body.refresh === true);
   }
 
-  /** AI 目标分类兜底：底表未命中的已发布笔记抓正文判种草/转化（批量回补用，limit 控单轮抓取量 1~80） */
+  /** AI 目标分类兜底：底表未命中的已发布笔记判种草/转化（批量回补用，limit 控单轮抓取量 1~80）。
+   *  titleOnly=true 时只按标题分类不抓页面（XHS 限流期间的先手覆盖），拿不准的留空待正文精分 */
   @Post('kox/ai-push/classify-goals')
-  classifyGoals(@Body() body: { brandId?: number; limit?: number }) {
+  classifyGoals(@Body() body: { brandId?: number; limit?: number; titleOnly?: boolean }) {
     const brandId = body?.brandId ?? 6;
     const limit = Math.min(80, Math.max(1, Number(body?.limit) || 25));
-    return this.noteAnalysisService.classifyGoals(brandId, limit);
+    return this.noteAnalysisService.classifyGoals(brandId, limit, body?.titleOnly === true);
   }
 
   @Post('kox/ai-push/sync')
