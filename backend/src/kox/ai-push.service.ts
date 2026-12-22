@@ -4,6 +4,7 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import { PrismaService } from '../prisma/prisma.service';
 import { withXhsProxy } from '../common/xhs-fetch';
+import { NoteAnalysisService } from './note-analysis.service';
 
 const BASE = 'https://partner.xiaohongshu.com';
 const UA =
@@ -42,7 +43,10 @@ interface RawRow {
 export class AiPushService {
   private readonly logger = new Logger(AiPushService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly noteAnalysis: NoteAnalysisService,
+  ) {}
 
   /** 调 partner /api/edith/note/page（带 401/登录态失效识别与一次重读重试） */
   private async notePage(cookie: string, body: Record<string, unknown>): Promise<{ dataList: RawRow[]; total: number; aigcCount: number }> {
@@ -234,13 +238,22 @@ export class AiPushService {
         ? await this.prisma.partnerPushNote.deleteMany({ where: { brandId, kosUserId: { in: [...exclude] } } })
         : null;
     const tagged = await this.applyTopicRules(brandId);
+    // AI 目标分类兜底：底表未命中的已发布笔记小批量抓正文判种草/转化（大批量回补走 classify-goals 端点）；
+    // 失败不影响同步主链
+    let aiClassified = 0;
+    try {
+      const ai = await this.noteAnalysis.classifyGoals(brandId, 12);
+      aiClassified = ai.classified;
+    } catch (e) {
+      this.logger.warn(`AI目标分类兜底失败: ${(e as Error).message}`);
+    }
     const reconciled = await this.reconcileUids(brandId);
     await this.prisma.partnerPushConfig.update({
       where: { brandId },
       data: { lastSyncAt: new Date(), lastError: null },
     });
     this.logger.log(
-      `brand${brandId} 素材推送同步: 平台total=${total} 拉取=${rows.length} 落库=${upserted}${removed ? ` 清理=${removed.count}` : ''}${tagged ? ` 底表打标=${tagged}` : ''}${reconciled.fixed ? ` UID核对修正=${reconciled.fixed}` : ''}${reconciled.dead ? ` 标死=${reconciled.dead}` : ''}`,
+      `brand${brandId} 素材推送同步: 平台total=${total} 拉取=${rows.length} 落库=${upserted}${removed ? ` 清理=${removed.count}` : ''}${tagged ? ` 底表打标=${tagged}` : ''}${aiClassified ? ` AI目标分类=${aiClassified}` : ''}${reconciled.fixed ? ` UID核对修正=${reconciled.fixed}` : ''}${reconciled.dead ? ` 标死=${reconciled.dead}` : ''}`,
     );
     return { pulled: rows.length, upserted, total };
   }
@@ -268,7 +281,8 @@ export class AiPushService {
       if (!rule) continue;
       const freshTags = row.topicTags.length === 0;
       const freshAudience = row.audienceTags.length === 0 && !!rule.audience;
-      const freshGoal = !row.goal && !!rule.noteGoal;
+      // 底表 noteGoal 是权威口径：与现值不同即覆盖（可纠正 AI 分类的「未定」/误分）
+      const freshGoal = !!rule.noteGoal && row.goal !== rule.noteGoal;
       if (!freshTags && !freshAudience && !freshGoal) continue;
       await this.prisma.partnerPushNote.update({
         where: { id: row.id },

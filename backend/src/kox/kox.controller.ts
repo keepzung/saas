@@ -59,6 +59,14 @@ export class KoxController {
     return this.noteAnalysisService.analyzeGoal(brandId, body.goal, body.refresh === true);
   }
 
+  /** AI 目标分类兜底：底表未命中的已发布笔记抓正文判种草/转化（批量回补用，limit 控单轮抓取量 1~80） */
+  @Post('kox/ai-push/classify-goals')
+  classifyGoals(@Body() body: { brandId?: number; limit?: number }) {
+    const brandId = body?.brandId ?? 6;
+    const limit = Math.min(80, Math.max(1, Number(body?.limit) || 25));
+    return this.noteAnalysisService.classifyGoals(brandId, limit);
+  }
+
   @Post('kox/ai-push/sync')
   async aiPushSync(@Body() body: { brandId?: number }) {
     const brandId = body?.brandId ?? 6;
