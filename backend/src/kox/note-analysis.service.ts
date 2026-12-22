@@ -345,6 +345,11 @@ export class NoteAnalysisService {
       if (i < top.length - 1) await new Promise((ok) => setTimeout(ok, 1200));
     }
 
+    // 正文全军覆没 = XHS 对服务器 IP 限流中（302→rednote.com 空壳）：不产劣质拆解、不落 12h 缓存
+    if (topNotes.every((t) => !t.content)) {
+      throw new Error('XHS 正文抓取被限流（服务器 IP 临时封禁中），请稍后再试');
+    }
+
     const system = [
       '你是小红书内容策略分析师，为汽车经销商运营团队做优质笔记复盘。下面是该账号矩阵里表现最好的 10 篇 AI 生成笔记（按 曝光+阅读+互动 综合分排序），请提炼它们的共性爆款公式。',
       '严格输出一个 JSON 对象（双引号字符串，不要反引号/代码块），键：overview、title、content、ending、images、suggestion，值都是纯文本（用 \\n 换行）。',
@@ -475,6 +480,11 @@ export class NoteAnalysisService {
           .join('\n'),
       );
       if (i < top.length - 1) await new Promise((ok) => setTimeout(ok, 1200));
+    }
+
+    // 正文全军覆没 = XHS 对服务器 IP 限流中（302→rednote.com 空壳）：不产劣质拆解、不落 12h 缓存
+    if (topNotes.every((t) => !t.content)) {
+      throw new Error('XHS 正文抓取被限流（服务器 IP 临时封禁中），请稍后再试');
     }
 
     const goalLens =
