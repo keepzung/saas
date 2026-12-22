@@ -290,7 +290,8 @@ export class AiPushService {
    *      L3 都找不到且原 UID 已不在该账号视图 → 标 isDead（页面显示「已删除」，不再挂死链）。
    *  L5（XHS 直连探活，2026-12-16）：聚光列表对个别已删笔记会继续保留 0 曝光行（实测 12-14 发布
    *      的笔记 XHS 已 302→/404，但走查行连续 2 天仍在），行断流信号对此失明。
-   *      对「走查行仍在 + 累计曝光=0 + 发布满 48h」的疑点笔记，以及 gap≥1（L4 判据不足等待期）
+   *      对「走查行仍在 + 最新采集日单日曝光=0 + 发布满 48h」的疑点笔记（已删笔记的平台行次日冻结为
+   *      0 曝光行，累计口径会漏掉删前已积累曝光的笔记），以及 gap≥1（L4 判据不足等待期）
    *      的笔记，用 PlatformSession 的 XHS 会话（家宽代理出口）直接打开笔记页复检：
    *      302→/404 errorCode=-510xxx = 已删（标 isDead+deadBy=probe，走查自愈不再撤销）；
    *      200 = 活（清 probe 误标）。会话缺失/跳登录 → 放弃本轮探活（宁可不判不误标）。
@@ -353,6 +354,7 @@ export class AiPushService {
       (await this.prisma.koxContentNoteDaily.count({ where: { brandId, day: latestDay } })) >= 1500;
     const lastDayByNote = new Map<string, Date>();
     const coveredAccIds = new Set<string>(); // 当日仍有走查行的账号（账号未沉到走查窗口外）
+    const impByNoteLatest = new Map<string, number>(); // 最新采集日单日曝光（删帖疑点判定用：已删笔记的平台行保留但次日冻结为 0 曝光行）
     if (latestDay) {
       const noteIdsAll = rows.map((r) => r.noteId!);
       for (let i = 0; i < noteIdsAll.length; i += 500) {
@@ -373,6 +375,13 @@ export class AiPushService {
       );
       for (const [accId, acc] of byAcc) {
         if (acc.all.some((n) => latestNoteIds.has(n.noteId))) coveredAccIds.add(accId);
+      }
+      for (let i = 0; i < noteIdsAll.length; i += 500) {
+        const lr = await this.prisma.koxContentNoteDaily.findMany({
+          where: { brandId, day: latestDay, noteId: { in: noteIdsAll.slice(i, i + 500) } },
+          select: { noteId: true, impNum: true },
+        });
+        for (const b of lr) impByNoteLatest.set(b.noteId, (impByNoteLatest.get(b.noteId) ?? 0) + b.impNum);
       }
     }
 
@@ -403,7 +412,8 @@ export class AiPushService {
               .update({ where: { id: r.id }, data: { isDead: false, deadBy: null } })
               .catch(() => undefined);
           }
-          // 走查行仍在但累计曝光=0 且发布满48h = 疑点（列表可能保留已删笔记的0曝光行），L5 探活复核
+          // 走查行仍在但最新采集日单日曝光=0 且发布满48h = 疑点（已删笔记的平台行保留但曝光冻结为0；
+          // 累计曝光口径会漏掉删前已积累曝光的笔记），L5 探活复核
           const k = koxById.get(r.noteId!);
           const publishedAt = pubAtByNote.get(r.noteId!) ?? 0;
           if (
@@ -411,9 +421,9 @@ export class AiPushService {
             k?.noteUrl &&
             publishedAt > 0 &&
             Date.now() - publishedAt >= DEAD_GRACE_MS &&
-            !(k.exposure ?? 0)
+            !(impByNoteLatest.get(r.noteId!) ?? 0)
           ) {
-            probeCandidates.push({ row: r, noteUrl: k.noteUrl, why: '走查行仍在但曝光0' });
+            probeCandidates.push({ row: r, noteUrl: k.noteUrl, why: '走查行仍在但最新日曝光0' });
           } else if (r.isDead && r.deadBy === 'probe' && k?.noteUrl) {
             // probe 标死复检（防误标自愈：XHS 打开 200 即撤标）
             probeCandidates.push({ row: r, noteUrl: k.noteUrl, why: 'probe标死复检' });
