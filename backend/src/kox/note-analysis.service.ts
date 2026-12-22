@@ -554,12 +554,13 @@ export class NoteAnalysisService {
   // ── AI 目标分类兜底：底表未命中的已发布笔记，抓正文让 LLM 判种草/转化写回 goal ──
   // 选题底表标题命中是权威口径（applyTopicRules 先跑且可覆盖）；本方法只填 goal 为空的行。
   // 「未定」也落库防反复重试；无 noteUrl（T+1 走查未覆盖）的行本轮跳过下轮再试。
-  async classifyGoals(brandId: number, limit = 25): Promise<{ pending: number; scraped: number; classified: number; undecided: number; remaining: number }> {
+  // 抓取防护（12-22 实测连续 ~50 页后 XHS 对服务器 IP 限流）：2.5s 限速 + 连续 5 次抓空即中止本轮。
+  async classifyGoals(brandId: number, limit = 25): Promise<{ pending: number; scraped: number; classified: number; undecided: number; throttled: boolean; remaining: number }> {
     const nullGoal = await this.prisma.partnerPushNote.findMany({
       where: { brandId, noteId: { not: null }, goal: null, isDead: false },
       select: { noteId: true, title: true },
     });
-    if (!nullGoal.length) return { pending: 0, scraped: 0, classified: 0, undecided: 0, remaining: 0 };
+    if (!nullGoal.length) return { pending: 0, scraped: 0, classified: 0, undecided: 0, throttled: false, remaining: 0 };
     // 只抓有新鲜 noteUrl 的（直构 URL 拿不到 og meta），防无 URL 行占满 take 名额饿死可抓行
     const kox = await this.prisma.koxNote.findMany({
       where: { brandId, noteId: { in: nullGoal.map((r) => r.noteId!) }, noteUrl: { not: null } },
@@ -569,37 +570,50 @@ export class NoteAnalysisService {
     const cands = nullGoal.filter((r) => withUrl.has(r.noteId!)).slice(0, limit);
 
     const items: { noteId: string; title: string; content: string }[] = [];
+    let consecutiveMiss = 0;
+    let throttled = false;
     for (const r of cands) {
       const scrape = await this.scrapeByNoteId(brandId, r.noteId!);
       if (scrape?.content || scrape?.title) {
+        consecutiveMiss = 0;
         items.push({ noteId: r.noteId!, title: scrape.title || r.title || '', content: (scrape.content ?? '').slice(0, 300) });
+      } else {
+        consecutiveMiss += 1;
+        if (consecutiveMiss >= 5) {
+          // 连续抓空 = IP 被限流（单篇偶发失败不会连着 5 次），中止本轮防止把封禁坐实
+          throttled = true;
+          break;
+        }
       }
-      await new Promise((ok) => setTimeout(ok, 1200));
+      await new Promise((ok) => setTimeout(ok, 2500));
     }
 
     let classified = 0;
     let undecided = 0;
     if (items.length) {
-      const system = [
+      const systemBase = [
         '你是小红书汽车营销笔记的内容目标分类器。对每篇笔记判断其核心目标：',
         '- 种草：激发兴趣与向往。特征：场景代入、情绪共鸣、审美/体验描述（车漆颜色、内饰、生活方式），文末是轻互动（投票/求意见/收藏），基本不谈价格政策。',
         '- 转化：促成行动。特征：政策/补贴/限时权益、首付月供算账、价格数字对比、留资私信到店指令、结尾催行动。',
         '判断以正文为主、标题为辅；两类特征混合时看结尾在催什么。信息不足以判断时输出「未定」。',
-        '严格输出一个 JSON 对象（双引号字符串，不要反引号/代码块）：{"results":[{"noteId":"原样返回输入编号","goal":"种草或转化或未定"}]}，每篇一条，不要输出其他文字。',
       ].join('\n');
       for (let i = 0; i < items.length; i += 20) {
         const chunk = items.slice(i, i + 20);
-        const ids = new Set(chunk.map((c) => c.noteId));
+        const system = `${systemBase}\n严格输出一个 JSON 对象（双引号字符串，不要反引号/代码块）：{"results":[{"idx":输入编号数字,"goal":"种草或转化或未定"}]}，每篇一条共 ${chunk.length} 条，不要输出其他文字。`;
         const user = chunk
           .map((it, idx) => `${i + idx + 1}. [${it.noteId}] 《${it.title}》\n${it.content || '（正文缺失，按标题判断）'}`)
           .join('\n\n');
         try {
-          const out = await this.ai.chatJson<{ results?: { noteId?: string; goal?: string }[] }>(system, user, 0.2, 2200, { brandId });
-          for (const r of out?.results ?? []) {
-            if (!r.noteId || !ids.has(r.noteId)) continue; // 防幻觉编号
-            const goal = r.goal === '种草' || r.goal === '转化' ? r.goal : '未定';
+          const out = await this.ai.chatJson<{ results?: { idx?: number; noteId?: string; goal?: string }[] }>(system, user, 0.2, 2200, { brandId });
+          // 序号优先（LLM 对小数字最可靠），noteId 精确匹配兜底；两者都取不到按位置对齐
+          const byIdx = new Map<number, { noteId?: string; goal?: string }>();
+          for (const r of out?.results ?? []) if (r?.idx && r.idx >= 1 && r.idx <= chunk.length) byIdx.set(r.idx, r);
+          for (let j = 0; j < chunk.length; j++) {
+            const r = byIdx.get(j + 1) ?? (out?.results ?? [])[j];
+            const noteId = r?.noteId && chunk.some((c) => c.noteId === r.noteId) ? r.noteId : chunk[j].noteId;
+            const goal = r?.goal === '种草' || r?.goal === '转化' ? r.goal : '未定';
             const res = await this.prisma.partnerPushNote.updateMany({
-              where: { brandId, noteId: r.noteId, goal: null }, // 只填空：底表/前轮结果不被覆盖
+              where: { brandId, noteId, goal: null }, // 只填空：底表/前轮结果不被覆盖
               data: { goal },
             });
             if (res.count) {
@@ -616,8 +630,8 @@ export class NoteAnalysisService {
       where: { brandId, noteId: { not: null }, goal: null, isDead: false },
     });
     this.logger.log(
-      `AI目标分类 brand${brandId}: 待分类${nullGoal.length} 抓取${items.length} 确定${classified} 未定${undecided} 剩余${remaining}`,
+      `AI目标分类 brand${brandId}: 待分类${nullGoal.length} 抓取${items.length}${throttled ? '（IP限流中止）' : ''} 确定${classified} 未定${undecided} 剩余${remaining}`,
     );
-    return { pending: nullGoal.length, scraped: items.length, classified, undecided, remaining };
+    return { pending: nullGoal.length, scraped: items.length, classified, undecided, throttled, remaining };
   }
 }
