@@ -1,5 +1,5 @@
 <template>
-  <PageWrapper title="AI笔记分析" subtitle="乐允内容工厂 AI 生成笔记的推送与发布表现">
+  <PageWrapper title="AI笔记分析">
     <template #extra>
       <a-radio-group v-model:value="quick" size="small" @change="onQuickChange">
         <a-radio-button value="7">近7天</a-radio-button>
@@ -75,9 +75,6 @@
         <span v-else>互动 {{ fmt(interactionTotal) }}</span>
         <span>关注 {{ fmt(s.totals.follow) }}</span>
         <span v-if="s.lastSyncAt" class="sync-time">最近同步 {{ fmtTime(s.lastSyncAt) }}</span>
-        <span v-if="s.statusDist.length" class="sync-time">
-          状态分布：{{ s.statusDist.map((d) => `${d.name} ${d.count}`).join(' · ') }}
-        </span>
       </div>
 
       <!-- 全量指标视图：全部已发布笔记的累计总量（口径同内容与人群总结，不受下方筛选影响） -->
@@ -101,16 +98,11 @@
       </div>
 
       <!-- 种草 / 转化拆解：按 AI 生产侧目标口径分组（选题底表 noteGoal），全量概览不受下方筛选影响 -->
-      <div class="section-title insight-title">
-        种草 / 转化拆解
-        <span class="muted">
-          {{ s.publishedCount }} 篇已发布 · 分类与 AI 生产「种草 / 转化」口径一致 · 未分类 {{ gs.unclassified }} 篇 · 全量概览（下方筛选不改变本段）
-        </span>
-      </div>
+      <div class="section-title insight-title">种草 / 转化拆解</div>
       <div class="insight-grid">
         <div v-for="g in goalPanels" :key="g.key" class="insight-panel">
           <div class="insight-head">
-            {{ g.goal }}<span class="muted">按选题目标归类</span>
+            {{ g.goal }}
             <a-button
               size="small"
               type="primary"
@@ -121,7 +113,6 @@
               >{{ goalData[g.key] ? '重新生成' : '生成分析' }}</a-button
             >
           </div>
-          <p v-if="gi[g.key]" class="insight-text">{{ gi[g.key] }}</p>
           <div v-if="gs[g.key]?.notes" class="top-contrast goal-line">
             {{ gs[g.key].notes }} 篇 · 曝光 {{ fmt(gs[g.key].exposure) }} · 阅读 {{ fmt(gs[g.key].reads) }} · 互动
             {{ fmt(gs[g.key].interacts) }} · 篇均阅读 {{ fmt(gs[g.key].avgReads) }}
@@ -137,13 +128,7 @@
             <div class="top-contrast" style="margin-bottom: 8px">
               Top10 篇均：曝光 {{ fmt(goalData[g.key].contrast.top.exposure) }} · 阅读
               {{ fmt(goalData[g.key].contrast.top.views) }} · 互动 {{ fmt(goalData[g.key].contrast.top.engage) }}
-              <span class="muted" style="margin-left: 4px">
-                （{{ g.goal }}全部 {{ goalData[g.key].scope.total }} 篇篇均的
-                {{ ratio(goalData[g.key].contrast.top.exposure, goalData[g.key].contrast.all.exposure) }} /
-                {{ ratio(goalData[g.key].contrast.top.views, goalData[g.key].contrast.all.views) }} /
-                {{ ratio(goalData[g.key].contrast.top.engage, goalData[g.key].contrast.all.engage) }} 倍）
-              </span>
-              <span class="sync-time" style="margin-left: auto">生成于 {{ fmtTime(goalData[g.key].generatedAt) }}（缓存12小时）</span>
+              <span class="sync-time" style="margin-left: auto">生成于 {{ fmtTime(goalData[g.key].generatedAt) }}</span>
             </div>
             <div v-for="d in noteDimList" :key="d.key" class="pa-block">
               <div class="pa-label">{{ d.label }}</div>
@@ -151,7 +136,7 @@
             </div>
           </div>
           <p v-else-if="!goalAnalyzing[g.key]" class="insight-text" style="margin: 6px 0 0">
-            点击「生成分析」抓取{{ g.goal }}笔记 Top10 的正文与封面并提炼写作公式（约 1~3 分钟，结果缓存 12 小时）。
+            点击「生成分析」提炼写作公式（约 1~3 分钟）
           </p>
         </div>
       </div>
@@ -159,7 +144,7 @@
       <!-- 优质笔记分析：曝光+阅读+互动综合分 Top10 的共性拆解（AI 拆解随当前日期区间/话题筛选） -->
       <div class="section-title insight-title">
         优质笔记分析
-        <span class="muted">优质 = 曝光 + 阅读 + 互动 综合分 Top10 · 按当前日期区间{{ topicFilter ? '与话题' : '' }}筛选</span>
+        <span class="muted">综合分 Top10</span>
       </div>
       <div class="insight-panel top-panel">
         <div class="insight-head">
@@ -177,13 +162,7 @@
           <div class="top-contrast">
             Top10 篇均：曝光 {{ fmt(topData.contrast.top.exposure) }} · 阅读 {{ fmt(topData.contrast.top.views) }} · 互动
             {{ fmt(topData.contrast.top.engage) }}
-            <span class="muted" style="margin-left: 4px">
-              （全量 {{ topData.scope.total }} 篇篇均的
-              {{ ratio(topData.contrast.top.exposure, topData.contrast.all.exposure) }} /
-              {{ ratio(topData.contrast.top.views, topData.contrast.all.views) }} /
-              {{ ratio(topData.contrast.top.engage, topData.contrast.all.engage) }} 倍）
-            </span>
-            <span class="sync-time" style="margin-left: auto">生成于 {{ fmtTime(topData.generatedAt) }}（缓存12小时）</span>
+            <span class="sync-time" style="margin-left: auto">生成于 {{ fmtTime(topData.generatedAt) }}</span>
           </div>
           <a-table
             size="small"
@@ -215,7 +194,7 @@
           </div>
         </template>
         <p v-else-if="!topAnalyzing" class="insight-text" style="margin: 6px 0 0">
-          点击「生成分析」抓取 Top10 笔记正文与封面并提炼共性写作公式（约 1~3 分钟，结果缓存 12 小时，期间重复打开不重复消耗）。
+          点击「生成分析」提炼共性写作公式（约 1~3 分钟）
         </p>
       </div>
 
@@ -418,7 +397,7 @@
             <div class="pa-raw">{{ analysis.content }}<template v-if="analysis.tags?.length"> {{ analysis.tags.map((t) => `#${t}`).join(' ') }}</template></div>
           </div>
           <div class="pa-foot">
-            <span class="sync-time">生成于 {{ fmtTime(analysis.generatedAt) }}{{ analysis.cached ? '（缓存）' : '' }}</span>
+            <span class="sync-time">生成于 {{ fmtTime(analysis.generatedAt) }}</span>
             <a-button size="small" :loading="analyzing" @click="openAnalysis({ noteId: analysis.noteId, title: analysis.title }, true)">重新分析</a-button>
           </div>
         </div>
@@ -473,7 +452,6 @@ const goalPanels = [
   { key: 'conversion', goal: '转化' },
 ];
 const gs = computed(() => ({ seeding: null, conversion: null, unclassified: 0, ...data.value.goalSummary }));
-const gi = computed(() => ({ seeding: '', conversion: '', ...data.value.goalInsight }));
 const gb = computed(() => ({ seeding: [], conversion: [], ...data.value.goalBreakdowns }));
 
 function emptySummary() {
@@ -693,7 +671,6 @@ const topColumns = [
   { title: '互动', key: 'engage', width: 70, align: 'right', customRender: ({ record }) => fmt(record.engage) },
   { title: '综合分', dataIndex: 'score', key: 'score', width: 70, align: 'right' },
 ];
-const ratio = (a, b) => (b ? `${(a / b).toFixed(1)}x` : '-');
 
 async function runTopAnalysis(refresh = false) {
   topAnalyzing.value = true;
@@ -826,8 +803,13 @@ onMounted(reload);
 /* 种草/转化总结：两栏板块（聚合表 + AI 拆解） */
 .insight-title { margin-top: 2px; }
 
-/* 板块内目标汇总行 */
-.goal-line { margin-top: 2px; }
+/* 板块内目标汇总行（加大加粗，一眼可见） */
+.goal-line {
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+}
 
 /* 全量指标视图：4 列，与漏斗卡区分（深色数字） */
 .totals-row {
