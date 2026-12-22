@@ -1138,7 +1138,7 @@ onMounted(reload);
   display: inline-block;
   font-size: 12px;
   font-weight: 700;
-  color: #0f172a;
+  color: #fff;
   background: #1e293b;
   border-radius: 4px;
   padding: 1px 8px;
