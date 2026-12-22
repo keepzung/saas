@@ -130,7 +130,29 @@
               {{ fmt(goalData[g.key].contrast.top.views) }} · 互动 {{ fmt(goalData[g.key].contrast.top.engage) }}
               <span class="sync-time" style="margin-left: auto">生成于 {{ fmtTime(goalData[g.key].generatedAt) }}</span>
             </div>
-            <div v-for="d in noteDimList" :key="d.key" class="pa-block">
+            <a-table
+              size="small"
+              class="top-table goal-sample"
+              :data-source="goalData[g.key].topNotes"
+              :columns="goalColumns"
+              :pagination="false"
+              row-key="noteId"
+            >
+              <template #bodyCell="{ column, record, index }">
+                <template v-if="column.key === 'rank'">{{ index + 1 }}</template>
+                <template v-else-if="column.key === 'title'">
+                  <a
+                    class="item-title link"
+                    :href="`https://www.xiaohongshu.com/explore/${record.noteId}`"
+                    target="_blank"
+                    rel="noreferrer"
+                    :title="record.title"
+                    >{{ record.title }}</a
+                  >
+                </template>
+              </template>
+            </a-table>
+            <div v-for="d in noteDimList" :key="d.key" class="pa-block" style="margin-top: 10px">
               <div class="pa-label">{{ d.label }}</div>
               <div class="pa-text" v-html="fmtDim(goalData[g.key].dims?.[d.key])"></div>
             </div>
@@ -671,6 +693,14 @@ const topColumns = [
   { title: '互动', key: 'engage', width: 70, align: 'right', customRender: ({ record }) => fmt(record.engage) },
   { title: '综合分', dataIndex: 'score', key: 'score', width: 70, align: 'right' },
 ];
+// 种草/转化板块拆解样本表（半宽面板精简列，标题带笔记链接）
+const goalColumns = [
+  { title: '#', key: 'rank', width: 32 },
+  { title: '拆解样本 Top10（点击标题看原笔记）', key: 'title', ellipsis: true },
+  { title: '曝光', key: 'exposure', width: 68, align: 'right', customRender: ({ record }) => fmt(record.exposure) },
+  { title: '阅读', key: 'views', width: 68, align: 'right', customRender: ({ record }) => fmt(record.views) },
+  { title: '互动', key: 'engage', width: 58, align: 'right', customRender: ({ record }) => fmt(record.engage) },
+];
 
 async function runTopAnalysis(refresh = false) {
   topAnalyzing.value = true;
@@ -1165,6 +1195,25 @@ onMounted(reload);
 
 .top-table :deep(.ant-table-tbody > tr > td) {
   padding: 5px 8px;
+}
+
+/* 种草/转化板块拆解样本表：融入米色纸面 */
+.goal-sample :deep(.ant-table),
+.goal-sample :deep(.ant-table-thead > tr > th),
+.goal-sample :deep(.ant-table-tbody > tr > td) {
+  background: transparent;
+}
+
+.goal-sample :deep(.ant-table-thead > tr > th) {
+  padding: 4px 6px;
+}
+
+.goal-sample :deep(.ant-table-tbody > tr > td) {
+  padding: 4px 6px;
+}
+
+.goal-sample :deep(.ant-table-tbody > tr:hover > td) {
+  background: rgba(240, 230, 210, 0.5);
 }
 
 .ai-tag {
