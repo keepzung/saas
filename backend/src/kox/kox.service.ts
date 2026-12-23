@@ -302,9 +302,9 @@ export class KoxService {
       ...(brandId ? { brandId } : {}),
     };
     let filteredAccounts: { id: number; nickname: string; authorId?: string | null }[] | null = null;
-    // 仅监控账号内容(格力,MCC 组织视图含全国经销商数千作者,查询层隐藏;同 noteFilters 口径)——档案 notes.monitorScopeOnly
+    // 仅监控账号内容(格力/特斯拉,组织视图含大量非监控作者,查询层隐藏;同 noteFilters 口径)——档案 notes.monitorScopeOnly
     if (this.brandProfiles.getProfile(brandId).notes.monitorScopeOnly) {
-      const scope = await this.greeAuthorScope();
+      const scope = brandId === 6 ? await this.teslaAuthorScope() : await this.greeAuthorScope();
       noteWhere = {
         ...noteWhere,
         OR: [
@@ -2334,6 +2334,12 @@ export class KoxService {
       const scope = await this.greeAuthorScope();
       base.OR = [{ accountId: { in: scope.ids } }, { authorName: { in: scope.nicknames } }];
     }
+    // 特斯拉(6)：仅监控清单(380 enabled KOS)的内容——聚光 MCC 组织视图含门店号/销售个人号/
+    // 外部 KOC 数千作者（2026-12-23 客户拍板只看 KOS），查询层隐藏非监控范围；解除监控(disabled)不展示
+    if (Number(query.brandId) === 6) {
+      const scope = await this.teslaAuthorScope();
+      base.OR = [{ accountId: { in: scope.ids } }, { authorName: { in: scope.nicknames } }];
+    }
     // 东风(7)/荣威(2)/大众(4)：仅底表账号的内容——syncNotes 全来源，聚光笔记报表会混入
     // 组织内非底表作者（2026-11-23 东风实测混入 4 篇个人提车笔记：沐予崽/喵苗淼妙等），
     // 与 MDD/格力同口径，查询层隐藏（不删库）
@@ -2978,6 +2984,25 @@ export class KoxService {
 
   /** 格力(8) 监控账号范围（笔记/运营总览查询层过滤用；同 MDD 基线账号模式） */
   private greeScopeCache: { ids: number[]; nicknames: string[]; at: number } | null = null;
+  private teslaScopeCache: { ids: number[]; nicknames: string[]; at: number } | null = null;
+
+  // 特斯拉(6)监控清单范围：KosAccount enabled（380 个 KOS；disabled=解除监控不展示）
+  private async teslaAuthorScope(): Promise<{ ids: number[]; nicknames: string[] }> {
+    if (this.teslaScopeCache && Date.now() - this.teslaScopeCache.at < 5 * 60_000) {
+      return this.teslaScopeCache;
+    }
+    const accs = await this.prisma.kosAccount.findMany({
+      where: { brandId: 6, status: 'enabled' },
+      select: { id: true, nickname: true },
+    });
+    const scope = {
+      ids: accs.map((a) => a.id),
+      nicknames: accs.map((a) => a.nickname).filter(Boolean),
+      at: Date.now(),
+    };
+    this.teslaScopeCache = scope;
+    return scope;
+  }
   private async greeAuthorScope(): Promise<{ ids: number[]; nicknames: string[] }> {
     if (this.greeScopeCache && Date.now() - this.greeScopeCache.at < 5 * 60_000) {
       return this.greeScopeCache;

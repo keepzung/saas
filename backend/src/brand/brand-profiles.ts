@@ -127,7 +127,8 @@ export const PROFILES: Record<number, BrandProfile> = {
     short: '特斯拉',
     channels: { spark: true, partner: true, pro: true, laigu: false },
     funnel: { caliber: 'pro_clue' },
-    notes: { mode: 'daily_partition', masterDeprecated: true },
+    // monitorScopeOnly(2026-12-23 客户拍板)：内容表现类页面只展示监控清单(380 enabled KOS)账号的笔记
+    notes: { mode: 'daily_partition', masterDeprecated: true, monitorScopeOnly: true },
     patrol: { inScope: true },
   },
   7: {
