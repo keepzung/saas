@@ -817,7 +817,7 @@ await backToList();
       await pickPresetBottom('自定义');
       const idxs = await visDateIdxs2();
       console.log(`[DIAG] 可见日期输入 idx=${JSON.stringify(idxs)}`);
-      if (idxs.length >= 2) await typeInputs2([idxs[idxs.length - 2], idxs[idxs.length - 1]], D);
+      if (idxs.length >= 2) await typeInputs2([idxs[idxs.length - 1], idxs[idxs.length - 2]], D);
       await popup.screenshot({ path: path.join(__dirname, 'state', 'ui-notes-diag.png') }).catch(() => {});
       await popup.getByText('搜索', { exact: true }).first().click({ timeout: 4000 }).catch(() => {});
       for (let w = 0; w < 20 && !(lastNote && lastNote.start === D); w++) await sleep(1000);
@@ -1028,11 +1028,17 @@ await backToList();
     };
     console.log(`[ui-notes] 页大小调30: ${await setSize30()}`);
     // 12-07 口径修复：noteData=请求窗口内累计（默认近7天）→ 底栏打 START=目标日：窗口=[D,今天]，平台数据只算到 D(dateKey=D) ⇒ noteData=真单日值
+    // 历史补数（FILL_ONLY）：[D,今天] 窗口对历史日无效（noteData 算到最新物化日）——必须 [D,D]；
+    // 🔴日期框输入顺序：先打 END 再打 START 才能双双生效（先 START 后 END 会被丢弃，2026-12-23 DIAG 实证）
+    const FILL_ONLY = process.env.UI_NOTES_FILL_ONLY === '1';
+    const FORCE_DD = FILL_ONLY || process.env.UI_NOTES_FORCE_DD === '1';
     const targetDay = dEnd0;
     const sIdxT = await visDateIdxs2();
-    if (sIdxT.length >= 4) await typeInputs2([sIdxT[0], sIdxT[sIdxT.length - 2]], targetDay);
+    if (FORCE_DD && sIdxT.length >= 2) {
+      await typeInputs2([sIdxT[sIdxT.length - 1], sIdxT[sIdxT.length - 2]], targetDay);
+    } else if (sIdxT.length >= 4) await typeInputs2([sIdxT[0], sIdxT[sIdxT.length - 2]], targetDay);
     else if (sIdxT.length >= 1) await typeInputs2([sIdxT[Math.max(0, sIdxT.length - 2)]], targetDay);
-    console.log(`[ui-notes] 底栏 START=${targetDay} 已打`);
+    console.log(`[ui-notes] 底栏 ${FORCE_DD ? `[${targetDay},${targetDay}]` : `START=${targetDay}`} 已打`);
     // 点「笔记发布时间」表头切倒序（最多点两次：无序/升序→倒序）
     const headBtn = popup.getByText('笔记发布时间', { exact: true }).first();
     if (await headBtn.count().catch(() => 0)) {
@@ -1074,6 +1080,9 @@ await backToList();
     const jump = popup.locator('[class*=pagination] input, [class*=jump] input').first();
     // 增量落库：每满 300 行先写库清缓冲（防长跑中断全丢）
     // 值不可变语义：已存在的 (noteId,day) 行跳过不覆盖——平台快照冻结，保留 fetchedAt=首写时间供重算水位消费
+    // UI_NOTES_FILL_ONLY=1（历史补数模式，声明在上方日期输入处）：只对已存在行补空缺的赞评藏转四列，
+    // 绝不建新行——新行会被水位重算消费导致曝光/阅读重复累加（旧累计快照已含历史天数）
+    let filledEngage = 0;
     const pubLo = dStart0;
     const pubHi = dEnd0;
     const flushRows = async (rs) => {
@@ -1097,11 +1106,11 @@ await backToList();
         .findMany({ where: { brandId: BRAND_ID, OR: cands.map((c) => ({ noteId: c.noteId, day: c.day })) }, select: { noteId: true, day: true } })
         .then((rows) => new Set(rows.map((r) => `${r.noteId}@${r.day.getTime()}`)))
         .catch(() => new Set());
-      const fresh = cands.filter((c) => !exKeys.has(`${c.noteId}@${c.day.getTime()}`));
+      const fresh = FILL_ONLY ? [] : cands.filter((c) => !exKeys.has(`${c.noteId}@${c.day.getTime()}`));
       for (let i = 0; i < fresh.length; i += 500) {
         await prisma.koxContentNoteDaily.createMany({ data: fresh.slice(i, i + 500).map((c) => ({ brandId: BRAND_ID, noteId: c.noteId, day: c.day, ...c.vals })) }).catch((e) => console.log(`createMany失败: ${String(e).slice(0, 100)}`));
       }
-      // 已存在行（典型=05:00 stat-daily 子账户报表先写）只补空缺的赞评藏转四列——必须裸 SQL：
+      // 已存在行（典型=05:00 stat-daily 子账户报表先写，或补数模式下的全部行）只补空缺的赞评藏转四列——必须裸 SQL：
       // Prisma update 会触发 @updatedAt 碰 fetchedAt，水位重算会把该行 imp/read 再累加一遍；
       // 这条路径的值不进重算，同批直接加进 KoxNote 主字段（"四列全空"守卫保证只生效一次，幂等）
       const stale = cands.filter((c) => exKeys.has(`${c.noteId}@${c.day.getTime()}`) && c.vals.likeNum != null);
@@ -1111,6 +1120,7 @@ await backToList();
           c.vals.likeNum, c.vals.cmtNum, c.vals.favNum, c.vals.shareNum, c.noteId, c.day,
         ).catch(() => 0);
         if (r > 0) {
+          filledEngage += 1;
           await prisma.$executeRawUnsafe(
             `UPDATE "KoxNote" SET "likes"=COALESCE("likes",0)+$1,"comments"=COALESCE("comments",0)+$2,"collects"=COALESCE("collects",0)+$3,"shares"=COALESCE("shares",0)+$4 WHERE "noteId"=$5 AND "brandId"=${BRAND_ID}`,
             c.vals.likeNum, c.vals.cmtNum, c.vals.favNum, c.vals.shareNum, c.noteId,
@@ -1160,7 +1170,7 @@ await backToList();
     }
     if (process.env.UI_NOTES_NOWRITE !== '1') flushed += await flushRows(pending);
     const rows = allRows;
-    console.log(`[ui-notes] 收割 ${rows.length} 行，增量落库 ${flushed} 行`);
+    console.log(`[ui-notes] 收割 ${rows.length} 行，增量落库 ${flushed} 行${FILL_ONLY ? `（FILL_ONLY 补空列 ${filledEngage} 行）` : ''}`);
     const ndSample2 = rows.find((r) => r.noteData);
     if (ndSample2) fs.writeFileSync(path.join(__dirname, 'state', 'noteData-sample-ui.json'), JSON.stringify({ noteId: ndSample2.noteId, notePublishTime: ndSample2.notePublishTime, noteData: ndSample2.noteData }, null, 1), 'utf8');
     if (process.env.UI_NOTES_NOWRITE === '1') {
