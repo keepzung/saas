@@ -82,7 +82,7 @@ const dismissAdModals = async (pg) => {
 (async () => {
   const prisma = new PrismaClient();
   const cfg = await prisma.sparkOrgConfig.findUnique({ where: { brandId: BRAND_ID } });
-  const browser = await chromium.launch({ headless: process.env.HEADLESS !== '0', args: ['--no-proxy-server', '--disable-blink-features=AutomationControlled'] });
+  const browser = await chromium.launch({ headless: process.env.HEADLESS !== '0', args: ['--proxy-server=http://127.0.0.1:13128', '--disable-blink-features=AutomationControlled'] });
   const mkCtx = async (cookieStr) => {
     const ctx = await browser.newContext({ userAgent: UA, locale: 'zh-CN', viewport: { width: 1600, height: 900 } });
     if (cookieStr) {
@@ -1086,10 +1086,10 @@ await backToList();
         const pub = parsePub4(n.notePublishTime);
         const pubDay = n.notePublishTime ? String(n.notePublishTime).slice(0, 10) : null;
         if (dk && dk === targetDay) {
-          cands.push({ noteId, day: new Date(`${dk}T00:00:00+08:00`), vals: { impNum: F4(nd.impNum), readFeedNum: F4(nd.readFeedNum), engageCnt: F4(nd.engageCnt), followCnt: F4(nd.followCnt), authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 } });
+          cands.push({ noteId, day: new Date(`${dk}T00:00:00+08:00`), vals: { impNum: F4(nd.impNum), readFeedNum: F4(nd.readFeedNum), engageCnt: F4(nd.engageCnt), followCnt: F4(nd.followCnt), likeNum: F4(nd.likeNum), cmtNum: F4(nd.cmtNum), favNum: F4(nd.favNum), shareNum: F4(nd.shareNum), authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 } });
         }
         if (pubDay && pubDay >= pubLo && pubDay <= pubHi && pubDay !== dk) {
-          cands.push({ noteId, day: new Date(`${pubDay}T00:00:00+08:00`), vals: { impNum: 0, readFeedNum: 0, engageCnt: 0, followCnt: 0, authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 } });
+          cands.push({ noteId, day: new Date(`${pubDay}T00:00:00+08:00`), vals: { impNum: 0, readFeedNum: 0, engageCnt: 0, followCnt: 0, likeNum: 0, cmtNum: 0, favNum: 0, shareNum: 0, authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 } });
         }
       }
       if (!cands.length) return 0;
@@ -1100,6 +1100,22 @@ await backToList();
       const fresh = cands.filter((c) => !exKeys.has(`${c.noteId}@${c.day.getTime()}`));
       for (let i = 0; i < fresh.length; i += 500) {
         await prisma.koxContentNoteDaily.createMany({ data: fresh.slice(i, i + 500).map((c) => ({ brandId: BRAND_ID, noteId: c.noteId, day: c.day, ...c.vals })) }).catch((e) => console.log(`createMany失败: ${String(e).slice(0, 100)}`));
+      }
+      // 已存在行（典型=05:00 stat-daily 子账户报表先写）只补空缺的赞评藏转四列——必须裸 SQL：
+      // Prisma update 会触发 @updatedAt 碰 fetchedAt，水位重算会把该行 imp/read 再累加一遍；
+      // 这条路径的值不进重算，同批直接加进 KoxNote 主字段（"四列全空"守卫保证只生效一次，幂等）
+      const stale = cands.filter((c) => exKeys.has(`${c.noteId}@${c.day.getTime()}`) && c.vals.likeNum != null);
+      for (const c of stale) {
+        const r = await prisma.$executeRawUnsafe(
+          `UPDATE "KoxContentNoteDaily" SET "likeNum"=$1,"cmtNum"=$2,"favNum"=$3,"shareNum"=$4 WHERE "brandId"=${BRAND_ID} AND "noteId"=$5 AND "day"=$6 AND "likeNum" IS NULL AND "cmtNum" IS NULL AND "favNum" IS NULL AND "shareNum" IS NULL`,
+          c.vals.likeNum, c.vals.cmtNum, c.vals.favNum, c.vals.shareNum, c.noteId, c.day,
+        ).catch(() => 0);
+        if (r > 0) {
+          await prisma.$executeRawUnsafe(
+            `UPDATE "KoxNote" SET "likes"=COALESCE("likes",0)+$1,"comments"=COALESCE("comments",0)+$2,"collects"=COALESCE("collects",0)+$3,"shares"=COALESCE("shares",0)+$4 WHERE "noteId"=$5 AND "brandId"=${BRAND_ID}`,
+            c.vals.likeNum, c.vals.cmtNum, c.vals.favNum, c.vals.shareNum, c.noteId,
+          ).catch(() => {});
+        }
       }
       return fresh.length;
     };

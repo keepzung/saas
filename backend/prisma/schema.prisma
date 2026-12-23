@@ -575,6 +575,9 @@ model KoxNote {
   rawJson       Json?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
+  // 删帖标记（brand6）：walk=走查断流判定（可自愈）；probe=直连探活权威标死不可撤（同素材监测 L5 语义）
+  isDead        Boolean    @default(false)
+  deadBy        String?
 
   @@index([brandId, publishTime])
   @@index([accountId])
@@ -1838,6 +1841,12 @@ model KoxContentNoteDaily {
   readFeedNum     Int       @default(0)
   engageCnt       Int       @default(0)
   followCnt       Int       @default(0)
+  // 赞/评/藏/转单日分项（2026-12-23 补：noteData 一直携带，此前漏存导致 KoxNote 分项冻结 12-03）
+  // 可空语义：null=该行来自 stat-daily 子账户报表（无此口径），走查补空时填值
+  likeNum         Int?
+  cmtNum          Int?
+  favNum          Int?
+  shareNum        Int?
   authorName      String?
   vSellerId       String?
   notePublishTime DateTime?

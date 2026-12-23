@@ -2559,8 +2559,11 @@ export class KoxService {
         select: { nickname: true, accountType: true, storeName: true, authorId: true },
       },
     };
-    // brand6：剔除官号（特斯拉）笔记
-    if (brandId === 6) where.authorName = { not: '特斯拉' };
+    // brand6：剔除官号（特斯拉）笔记 + 已删笔记（walk 断流标死，2026-12-23）
+    if (brandId === 6) {
+      where.authorName = { not: '特斯拉' };
+      where.isDead = false;
+    }
     // brand6：曝光/阅读以商业内容管理逐笔记加总为准（A）；
     // 私信三数 = 获客工具统计 G 按作者账号归属（与投流无关，2026-10 客户确认）
     const gNote = brandId === 6 ? await this.clueToolByAccount(nfStart, nfEnd) : null;
