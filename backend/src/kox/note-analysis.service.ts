@@ -561,25 +561,55 @@ export class NoteAnalysisService {
     return { ...payload, cached: false, generatedAt: new Date().toISOString() };
   }
 
-  // ── AI 目标分类兜底：底表未命中的已发布笔记，抓正文让 LLM 判种草/转化写回 goal ──
-  // 选题底表标题命中是权威口径（applyTopicRules 先跑且可覆盖）；本方法只填 goal 为空的行。
-  // 「未定」也落库防反复重试；无 noteUrl（T+1 走查未覆盖）的行本轮跳过下轮再试。
+  // ── AI 目标+选题分类兜底：底表未命中的已发布笔记，抓正文让 LLM 判种草/转化 + 选题写回 ──
+  // 权威口径优先级：选题底表（Excel 台账）标题命中 > AI 分类；本方法只补空（goal 为空或 topicTags 为空的行）。
+  // 选题体系从底表动态聚合（选题名 + 该选题的目标倾向），底表重导入后分类目标自动跟随。
+  // 「未定」goal 也落库防反复重试；无 noteUrl（T+1 走查未覆盖）的行本轮跳过下轮再试。
   // 抓取防护（12-22 实测连续 ~50 页后 XHS 对服务器 IP 限流重定向 rednote.com）：2.5s 限速 + 连续 5 次抓空即中止本轮。
   // titleOnly 模式：只按标题分类不抓正文（IP 被限流时的先手覆盖），拿不准的不写库留空，
   // 待 IP 恢复后由正文模式精分（正文模式才允许落「未定」）。
-  async classifyGoals(brandId: number, limit = 25, titleOnly = false): Promise<{ pending: number; scraped: number; classified: number; undecided: number; throttled: boolean; remaining: number }> {
+  async classifyGoals(
+    brandId: number,
+    limit = 25,
+    titleOnly = false,
+  ): Promise<{ pending: number; scraped: number; classified: number; undecided: number; topics: number; throttled: boolean; remaining: number }> {
+    // 队列 = 缺 goal 或缺选题的已发布活笔记（底表命中行两者都有，不会进队）
     const nullGoal = await this.prisma.partnerPushNote.findMany({
-      where: { brandId, noteId: { not: null }, goal: null, isDead: false },
-      select: { noteId: true, title: true },
+      where: {
+        brandId,
+        noteId: { not: null },
+        isDead: false,
+        OR: [{ goal: null }, { goal: '未定' }, { topicTags: { isEmpty: true } }],
+      },
+      select: { noteId: true, title: true, goal: true, topicTags: true },
     });
-    if (!nullGoal.length) return { pending: 0, scraped: 0, classified: 0, undecided: 0, throttled: false, remaining: 0 };
+    if (!nullGoal.length) return { pending: 0, scraped: 0, classified: 0, undecided: 0, topics: 0, throttled: false, remaining: 0 };
 
-    const items: { noteId: string; title: string; content: string }[] = [];
+    // 选题体系：底表按选题聚合出目标倾向（作 LLM 提示），选题名须逐字使用
+    const rules = await this.prisma.partnerPushTopicRule.findMany({
+      where: { brandId },
+      select: { topic: true, noteGoal: true },
+    });
+    const topicAgg = new Map<string, { seeding: number; conversion: number }>();
+    for (const r of rules) {
+      if (!r.topic) continue;
+      const cur = topicAgg.get(r.topic) ?? { seeding: 0, conversion: 0 };
+      if (r.noteGoal === '种草') cur.seeding += 1;
+      else if (r.noteGoal === '转化') cur.conversion += 1;
+      topicAgg.set(r.topic, cur);
+    }
+    const topicList = [...topicAgg.entries()].map(([name, v]) => ({
+      name,
+      hint: v.seeding === v.conversion ? '目标两者皆可' : v.seeding > v.conversion ? '目标多为种草' : '目标多为转化',
+    }));
+    const validTopics = new Set(topicList.map((t) => t.name));
+
+    const items: { noteId: string; title: string; content: string; curGoal: string | null; hasTags: boolean }[] = [];
     let throttled = false;
     if (titleOnly) {
       // 仅标题：不抓页面不依赖 noteUrl，直接全量进批（上限 400 防单请求过大）
       for (const r of nullGoal.slice(0, 400)) {
-        items.push({ noteId: r.noteId!, title: r.title ?? '', content: '' });
+        items.push({ noteId: r.noteId!, title: r.title ?? '', content: '', curGoal: r.goal, hasTags: (r.topicTags ?? []).length > 0 });
       }
     } else {
       // 只抓有新鲜 noteUrl 的（直构 URL 拿不到 og meta），防无 URL 行占满 take 名额饿死可抓行
@@ -594,7 +624,13 @@ export class NoteAnalysisService {
         const scrape = await this.scrapeByNoteId(brandId, r.noteId!);
         if (scrape?.content || scrape?.title) {
           consecutiveMiss = 0;
-          items.push({ noteId: r.noteId!, title: scrape.title || r.title || '', content: (scrape.content ?? '').slice(0, 300) });
+          items.push({
+            noteId: r.noteId!,
+            title: scrape.title || r.title || '',
+            content: (scrape.content ?? '').slice(0, 300),
+            curGoal: r.goal,
+            hasTags: (r.topicTags ?? []).length > 0,
+          });
         } else {
           consecutiveMiss += 1;
           if (consecutiveMiss >= 5) {
@@ -609,37 +645,52 @@ export class NoteAnalysisService {
 
     let classified = 0;
     let undecided = 0;
+    let topicsWritten = 0;
     if (items.length) {
       const systemBase = [
-        '你是小红书汽车营销笔记的内容目标分类器。对每篇笔记判断其核心目标：',
+        '你是小红书汽车营销笔记的内容目标与选题分类器。对每篇笔记输出两项：',
+        '一、goal（内容目标）：',
         '- 种草：激发兴趣与向往。特征：场景代入、情绪共鸣、审美/体验描述（车漆颜色、内饰、生活方式），文末是轻互动（投票/求意见/收藏），基本不谈价格政策。',
         '- 转化：促成行动。特征：政策/补贴/限时权益、首付月供算账、价格数字对比、留资私信到店指令、结尾催行动。',
-        '判断以正文为主、标题为辅；两类特征混合时看结尾在催什么。信息不足以判断时输出「未定」。',
+        '二、topic（笔记选题）：只能从下列选题中选，逐字使用选题名：',
+        ...topicList.map((t) => `- ${t.name}（${t.hint}）`),
+        '判断以正文为主、标题为辅；两类特征混合时看结尾在催什么。带「已知目标」的笔记 goal 照抄该值。信息不足以判断时输出「未定」；选题都不贴切时 topic 输出「未定」。',
       ].join('\n');
       for (let i = 0; i < items.length; i += 20) {
         const chunk = items.slice(i, i + 20);
-        const system = `${systemBase}\n严格输出一个 JSON 对象（双引号字符串，不要反引号/代码块）：{"results":[{"idx":输入编号数字,"goal":"种草或转化或未定"}]}，每篇一条共 ${chunk.length} 条，不要输出其他文字。`;
+        const system = `${systemBase}\n严格输出一个 JSON 对象（双引号字符串，不要反引号/代码块）：{"results":[{"idx":输入编号数字,"goal":"种草或转化或未定","topic":"选题名或未定"}]}，每篇一条共 ${chunk.length} 条，不要输出其他文字。`;
         const user = chunk
-          .map((it, idx) => `${i + idx + 1}. [${it.noteId}] 《${it.title}》\n${it.content || '（正文缺失，按标题判断）'}`)
+          .map(
+            (it, idx) =>
+              `${i + idx + 1}. [${it.noteId}]${it.curGoal === '种草' || it.curGoal === '转化' ? `（已知目标：${it.curGoal}）` : ''} 《${it.title}》\n${it.content || '（正文缺失，按标题判断）'}`,
+          )
           .join('\n\n');
         try {
-          const out = await this.ai.chatJson<{ results?: { idx?: number; noteId?: string; goal?: string }[] }>(system, user, 0.2, 2200, { brandId });
+          const out = await this.ai.chatJson<{ results?: { idx?: number; noteId?: string; goal?: string; topic?: string }[] }>(system, user, 0.2, 2600, { brandId });
           // 序号优先（LLM 对小数字最可靠），noteId 精确匹配兜底；两者都取不到按位置对齐
-          const byIdx = new Map<number, { noteId?: string; goal?: string }>();
+          const byIdx = new Map<number, { noteId?: string; goal?: string; topic?: string }>();
           for (const r of out?.results ?? []) if (r?.idx && r.idx >= 1 && r.idx <= chunk.length) byIdx.set(r.idx, r);
           for (let j = 0; j < chunk.length; j++) {
             const r = byIdx.get(j + 1) ?? (out?.results ?? [])[j];
-            const noteId = r?.noteId && chunk.some((c) => c.noteId === r.noteId) ? r.noteId : chunk[j].noteId;
+            const it = chunk[j];
+            const noteId = r?.noteId && chunk.some((c) => c.noteId === r.noteId) ? r.noteId : it.noteId;
             const goal = r?.goal === '种草' || r?.goal === '转化' ? r.goal : '未定';
+            // 选题名严格精确匹配（防幻觉新选题名）
+            const topic = r?.topic && validTopics.has(r.topic) ? r.topic : null;
+            // 只补空：goal 空或「未定」可写（未定可被正文升级），已有确定值不动；topicTags 已有不动
+            const goalWritable = !it.curGoal || it.curGoal === '未定';
+            const upd: { goal?: string; topicTags?: string[] } = {};
+            if (goalWritable && goal !== '未定' && goal !== it.curGoal) upd.goal = goal;
+            if (!it.hasTags && topic) upd.topicTags = [topic];
             // 仅标题模式拿不准的不写库：留空等 IP 恢复后正文精分（正文模式才落「未定」防重试）
-            if (titleOnly && goal === '未定') continue;
-            const res = await this.prisma.partnerPushNote.updateMany({
-              where: { brandId, noteId, goal: null }, // 只填空：底表/前轮结果不被覆盖
-              data: { goal },
-            });
+            if (titleOnly && goal === '未定' && !topic) continue;
+            if (goalWritable && !it.curGoal && !titleOnly && goal === '未定') upd.goal = '未定';
+            if (!Object.keys(upd).length) continue;
+            const res = await this.prisma.partnerPushNote.updateMany({ where: { brandId, noteId }, data: upd });
             if (res.count) {
-              if (goal === '未定') undecided += 1;
-              else classified += 1;
+              if (upd.goal && upd.goal !== '未定') classified += 1;
+              else if (upd.goal === '未定') undecided += 1;
+              if (upd.topicTags) topicsWritten += 1;
             }
           }
         } catch (e) {
@@ -648,11 +699,16 @@ export class NoteAnalysisService {
       }
     }
     const remaining = await this.prisma.partnerPushNote.count({
-      where: { brandId, noteId: { not: null }, goal: null, isDead: false },
+      where: {
+        brandId,
+        noteId: { not: null },
+        isDead: false,
+        OR: [{ goal: null }, { goal: '未定' }, { topicTags: { isEmpty: true } }],
+      },
     });
     this.logger.log(
-      `AI目标分类 brand${brandId}: 待分类${nullGoal.length} 抓取${items.length}${throttled ? '（IP限流中止）' : ''} 确定${classified} 未定${undecided} 剩余${remaining}`,
+      `AI目标选题分类 brand${brandId}: 待分类${nullGoal.length} 抓取${items.length}${throttled ? '（IP限流中止）' : ''} 目标确定${classified} 目标未定${undecided} 选题${topicsWritten} 剩余${remaining}`,
     );
-    return { pending: nullGoal.length, scraped: items.length, classified, undecided, throttled, remaining };
+    return { pending: nullGoal.length, scraped: items.length, classified, undecided, topics: topicsWritten, throttled, remaining };
   }
 }
