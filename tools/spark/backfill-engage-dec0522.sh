@@ -8,7 +8,9 @@
 LOG=/opt/saas/logs/ui-notes-fill-engage.log
 wait_idle() {
   while true; do
-    if pgrep -f "node .*sync-juguang-content" >/dev/null; then sleep 180; continue; fi
+    # 锚定绝对路径 node（cron/驱动都用 /usr/local/bin/node 启动）：
+    # 防误匹配 ssh 诊断命令 cmdline 里的脚本名（bash -c 不以此开头）
+    if pgrep -f "^/usr/local/bin/node .*sync-juguang-content" >/dev/null; then sleep 180; continue; fi
     HM=$(date +%H%M)
     if [ "$HM" -ge 0935 ] && [ "$HM" -lt 1030 ]; then sleep 300; continue; fi
     if [ "$HM" -ge 1435 ] && [ "$HM" -lt 1600 ]; then sleep 300; continue; fi
