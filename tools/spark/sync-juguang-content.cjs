@@ -826,6 +826,8 @@ await backToList();
         const n0 = lastNote.rows[0];
         console.log(`[DIAG] 行0字段: ${Object.keys(n0).join(',')}`);
         console.log(`[DIAG] 行0样例: noteId=${n0.noteId} noteTitle=${String(n0.noteTitle).slice(0, 20)} notePublishTime=${n0.notePublishTime} noteData=${JSON.stringify(n0.noteData).slice(0, 200)}`);
+        const probe = (lastNote.rows || []).find((r) => String(r.noteId) === '6b13acc6000000000e00385c');
+        if (probe) console.log(`[DIAG] 露营笔记对照(库内12-06=imp923): imp=${probe.noteData?.impNum} read=${probe.noteData?.readFeedNum} like=${probe.noteData?.likeNum} cmt=${probe.noteData?.cmtNum} fav=${probe.noteData?.favNum} engage=${probe.noteData?.engageCnt}`);
       }
       // 分页控件盘点
       const pag = await popup.evaluate(() => {
@@ -1035,6 +1037,8 @@ await backToList();
     const targetDay = dEnd0;
     const sIdxT = await visDateIdxs2();
     if (FORCE_DD && sIdxT.length >= 2) {
+      // 先切「自定义」预设再打字（不切预设 END 框不收输入，11:49 实证 dateKey 仍=最新日）
+      await pickPresetBottom('自定义');
       await typeInputs2([sIdxT[sIdxT.length - 1], sIdxT[sIdxT.length - 2]], targetDay);
     } else if (sIdxT.length >= 4) await typeInputs2([sIdxT[0], sIdxT[sIdxT.length - 2]], targetDay);
     else if (sIdxT.length >= 1) await typeInputs2([sIdxT[Math.max(0, sIdxT.length - 2)]], targetDay);
@@ -1057,14 +1061,27 @@ await backToList();
     for (let w = 0; w < 20 && !lastNote; w++) await sleep(1000);
     if (!lastNote) { console.log('[ui-notes] 首页无响应，退出'); await browser.close(); await prisma.$disconnect(); process.exit(1); }
     // dateKey 一致性强校验：窗口提交失败或平台已算到 D+1 时值非单日，拒绝落库
-    const badDk = (lastNote.rows || []).filter((r) => (r.noteData?.dateKey ?? '') !== targetDay).length;
-    if (badDk) {
-      console.log(`[ui-notes] dateKey校验失败：${badDk}/${(lastNote.rows || []).length} 行 dateKey≠${targetDay}（首行=${lastNote.rows?.[0]?.noteData?.dateKey}），窗口累计污染风险，中止`);
-      await browser.close();
-      await prisma.$disconnect();
-      process.exit(1);
+    if (FORCE_DD) {
+      // 平台新行为(2026-12-23实证)：响应行 dateKey=数据截至日(恒最新物化日)与查询窗口无关，
+      // [D,D] 窗口的行值=当日单日值（6b1566fb [12-06,12-06] imp2 与库内12-06桶分毫不差）
+      // → FORCE_DD 改校验请求体窗口，不看 dateKey
+      if (!(lastNote.start === targetDay && lastNote.end === targetDay)) {
+        console.log(`[ui-notes] 窗口校验失败：请求=[${lastNote.start},${lastNote.end}]≠[${targetDay},${targetDay}]，中止`);
+        await browser.close();
+        await prisma.$disconnect();
+        process.exit(1);
+      }
+      console.log(`[ui-notes] 窗口校验通过（[${targetDay},${targetDay}]，行值=当日单日值 ✓）`);
+    } else {
+      const badDk = (lastNote.rows || []).filter((r) => (r.noteData?.dateKey ?? '') !== targetDay).length;
+      if (badDk) {
+        console.log(`[ui-notes] dateKey校验失败：${badDk}/${(lastNote.rows || []).length} 行 dateKey≠${targetDay}（首行=${lastNote.rows?.[0]?.noteData?.dateKey}），窗口累计污染风险，中止`);
+        await browser.close();
+        await prisma.$disconnect();
+        process.exit(1);
+      }
+      console.log(`[ui-notes] dateKey校验通过（全部=${targetDay}，单日值 ✓）`);
     }
-    console.log(`[ui-notes] dateKey校验通过（全部=${targetDay}，单日值 ✓）`);
     // 安全闸：默认序=发布时间倒序；若首页行非近期发布（排序可能被动过），中止防采到老笔记
     const topPub = String(lastNote.rows[0]?.notePublishTime ?? '').slice(0, 10);
     const pubGuardLo = new Date(new Date(`${dStart0}T00:00:00Z`).getTime() - 4 * 86400000).toISOString().slice(0, 10);
@@ -1094,11 +1111,16 @@ await backToList();
         const dk = nd?.dateKey ?? null;
         const pub = parsePub4(n.notePublishTime);
         const pubDay = n.notePublishTime ? String(n.notePublishTime).slice(0, 10) : null;
-        if (dk && dk === targetDay) {
-          cands.push({ noteId, day: new Date(`${dk}T00:00:00+08:00`), vals: { impNum: F4(nd.impNum), readFeedNum: F4(nd.readFeedNum), engageCnt: F4(nd.engageCnt), followCnt: F4(nd.followCnt), likeNum: F4(nd.likeNum), cmtNum: F4(nd.cmtNum), favNum: F4(nd.favNum), shareNum: F4(nd.shareNum), authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 } });
-        }
-        if (pubDay && pubDay >= pubLo && pubDay <= pubHi && pubDay !== dk) {
-          cands.push({ noteId, day: new Date(`${pubDay}T00:00:00+08:00`), vals: { impNum: 0, readFeedNum: 0, engageCnt: 0, followCnt: 0, likeNum: 0, cmtNum: 0, favNum: 0, shareNum: 0, authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 } });
+        // FORCE_DD：[D,D] 窗口行值=当日单日值（dateKey 已与窗口无关），统一归 D 桶；pubDay 零行分支停用
+        if (FORCE_DD) {
+          cands.push({ noteId, day: new Date(`${targetDay}T00:00:00+08:00`), vals: { impNum: F4(nd?.impNum), readFeedNum: F4(nd?.readFeedNum), engageCnt: F4(nd?.engageCnt), followCnt: F4(nd?.followCnt), likeNum: F4(nd?.likeNum), cmtNum: F4(nd?.cmtNum), favNum: F4(nd?.favNum), shareNum: F4(nd?.shareNum), authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 } });
+        } else {
+          if (dk && dk === targetDay) {
+            cands.push({ noteId, day: new Date(`${dk}T00:00:00+08:00`), vals: { impNum: F4(nd.impNum), readFeedNum: F4(nd.readFeedNum), engageCnt: F4(nd.engageCnt), followCnt: F4(nd.followCnt), likeNum: F4(nd.likeNum), cmtNum: F4(nd.cmtNum), favNum: F4(nd.favNum), shareNum: F4(nd.shareNum), authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 } });
+          }
+          if (pubDay && pubDay >= pubLo && pubDay <= pubHi && pubDay !== dk) {
+            cands.push({ noteId, day: new Date(`${pubDay}T00:00:00+08:00`), vals: { impNum: 0, readFeedNum: 0, engageCnt: 0, followCnt: 0, likeNum: 0, cmtNum: 0, favNum: 0, shareNum: 0, authorName: n.authorName || null, vSellerId: vseller, notePublishTime: pub, isRtbAdver: n.isRtbAdver === 1 } });
+          }
         }
       }
       if (!cands.length) return 0;
@@ -1115,10 +1137,13 @@ await backToList();
       // 这条路径的值不进重算，同批直接加进 KoxNote 主字段（"四列全空"守卫保证只生效一次，幂等）
       const stale = cands.filter((c) => exKeys.has(`${c.noteId}@${c.day.getTime()}`) && c.vals.likeNum != null);
       for (const c of stale) {
+        // 🔴day 参数必须 naive 字符串+$6::timestamp：JS Date 经 Prisma 绑定成带 Z 的 timestamptz，
+        // 与 naive 列比较时按会话时区(Asia/Shanghai)换算差 8h 永不匹配（12-23 实测 0 行命中）
+        const dStr = c.day.toISOString().slice(0, 19);
         const r = await prisma.$executeRawUnsafe(
-          `UPDATE "KoxContentNoteDaily" SET "likeNum"=$1,"cmtNum"=$2,"favNum"=$3,"shareNum"=$4 WHERE "brandId"=${BRAND_ID} AND "noteId"=$5 AND "day"=$6 AND "likeNum" IS NULL AND "cmtNum" IS NULL AND "favNum" IS NULL AND "shareNum" IS NULL`,
-          c.vals.likeNum, c.vals.cmtNum, c.vals.favNum, c.vals.shareNum, c.noteId, c.day,
-        ).catch(() => 0);
+          `UPDATE "KoxContentNoteDaily" SET "likeNum"=$1,"cmtNum"=$2,"favNum"=$3,"shareNum"=$4 WHERE "brandId"=${BRAND_ID} AND "noteId"=$5 AND "day"=$6::timestamp AND "likeNum" IS NULL AND "cmtNum" IS NULL AND "favNum" IS NULL AND "shareNum" IS NULL`,
+          c.vals.likeNum, c.vals.cmtNum, c.vals.favNum, c.vals.shareNum, c.noteId, dStr,
+        ).catch((e) => { console.log(`[补列失败] ${c.noteId}@${dStr}: ${String(e).slice(0, 80)}`); return 0; });
         if (r > 0) {
           filledEngage += 1;
           await prisma.$executeRawUnsafe(
