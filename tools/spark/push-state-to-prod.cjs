@@ -24,7 +24,8 @@ const s = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 
 // ── 身份闸门（防串号最后一关，10-26 两次串号事故的根治）：state 里 localStorage.userName
 //    必须匹配本 TAG 的预期身份，不符直接拒绝推送（生产库分毫不动）；确认无误可加 --force 强推 ──
-const EXPECTED_USER = { RW: '原山互创', MDD: 'mkt数据', DF: 'MKT数据', GREE: 'MKT数据' };
+// 12-24 新增 DZ(大众brand4): userName 与 MDD 同为 "mkt数据", 闸门区分不了 — 靠 TAG 独立账密+独立 state 文件
+const EXPECTED_USER = { RW: '原山互创', MDD: 'mkt数据', DF: 'MKT数据', GREE: 'MKT数据', DZ: 'mkt数据' };
 const FORCE = process.argv.includes('--force');
 const tagKey = String(TAG).toUpperCase();
 const expectedUser = EXPECTED_USER[tagKey];

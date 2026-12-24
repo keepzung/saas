@@ -514,6 +514,10 @@ async function main() {
 
       // ③ 笔记私信断供签名(仅仍用笔记私信口径的品牌 2/8): 近14天发布≥5篇且全部零进线,
       //    而历史(发布>30天)有非零 → 平台断供; 历史也全零 → 新号正常沉默, 不告警
+      //    KNOWN_DM_CUT: 已人工复核定性的平台字段断供(最后非零 ≤ 断供日+2天 → 记已知, 不再告警)
+      //      brand8 格力 2026-12-24 复核: 近14天213篇 pmInquiries 全 0(非NULL)且笔记当天 03:30 仍在
+      //      被 values-refresh 刷新、老笔记 pm 冻结在历史值 → 与 brand7 2026-10-13 断供同签名
+      const KNOWN_DM_CUT = { 8: '2026-12-10' };
       if (brandId === 2 || brandId === 8) {
         const recentN = await p.koxNote.count({ where: { brandId, publishTime: { gte: ago(14) } } });
         if (recentN >= 5) {
@@ -522,9 +526,13 @@ async function main() {
             const oldPm = await p.koxNote.count({ where: { brandId, publishTime: { lt: ago(30) }, pmInquiries: { gt: 0 } } });
             if (oldPm > 0) {
               const lastNz = await p.koxNote.findFirst({
-                where: { brandId, pmInquiries: { gt: 0 } }, orderBy: { publishTime: 'desc' }, select: { publishTime: true },
+                where: { brandId, pmInquiries: { gt: 0 }, publishTime: { not: null } }, orderBy: { publishTime: 'desc' }, select: { publishTime: true },
               });
-              anomalies.push(`L5 笔记私信疑似断供: 近14天发布${recentN}篇全零进线, 历史非零${oldPm}篇, 最后非零 ${lastNz?.publishTime ? shDayStr(lastNz.publishTime) : '—'}`);
+              const lastNzStr = lastNz?.publishTime ? shDayStr(lastNz.publishTime) : '—';
+              const cut = KNOWN_DM_CUT[brandId];
+              const known = cut && lastNz?.publishTime && lastNz.publishTime.getTime() + 2 * 86400_000 >= new Date(`${cut}T00:00:00+08:00`).getTime();
+              if (known) detail['笔记私信'] = `〔已知平台断供〕自 ${cut} 起, 最后非零 ${lastNzStr}, 历史非零${oldPm}篇`;
+              else anomalies.push(`L5 笔记私信疑似断供: 近14天发布${recentN}篇全零进线, 历史非零${oldPm}篇, 最后非零 ${lastNzStr}`);
             }
           }
         }
