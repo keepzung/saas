@@ -263,6 +263,17 @@ export class AiPushService {
     return (s ?? '').replace(/\s+/g, '').toLowerCase();
   }
 
+  /** 未发布行的归日时间：平台行 createTime（素材创建=推送批次时间，北京时间字符串）优先，
+   *  同步断档后补录也能归到真实推送日；老行 rawJson 无该字段时回退 createdAt（落库时间） */
+  private static pushTimeOf(r: { rawJson?: unknown; createdAt: Date }): Date {
+    const s = (r.rawJson as { createTime?: unknown } | null)?.createTime;
+    if (typeof s === 'string' && s.trim()) {
+      const d = new Date(`${s.trim().replace(' ', 'T')}+08:00`);
+      if (!Number.isNaN(d.getTime())) return d;
+    }
+    return r.createdAt;
+  }
+
   /** 底表自动打标：未打标行按标题匹配 PartnerPushTopicRule，写入选题/人群标签 + goal（种草/转化）。
    *  已打标但 goal 为空的行（goal 列后加的历史行）也重新匹配补 goal；底表 noteGoal 更新后同样自愈 */
   private async applyTopicRules(brandId: number): Promise<number> {
@@ -746,10 +757,12 @@ export class AiPushService {
       r.isDead || !r.noteId ? null : (k?.noteUrl ?? `https://www.xiaohongshu.com/explore/${r.noteId}`);
 
     // 漏斗三卡随日期区间：已发布按发布时间过滤（与已发布列表同口径，无发布时间视为区间内）；
-    // 未发布行没有发布时间，按 createdAt 过滤（updatedAt 每次同步 upsert 都会刷新，会漂移到最近同步时间不可用）；
+    // 未发布行没有发布时间，按平台行 createTime（推送时间）过滤——不能用落库时间 createdAt：
+    // 同步断档后补录会把整批行记到补录日（12-23 推 146 篇遇 401 断档、12-24 补录全归 12-24 即此坑），
+    // 也不能用 updatedAt（每次同步 upsert 都刷新，漂移到最近同步时间）；
     // 推送素材 = 两者之和，保持 推送 = 已发布 + 未发布 的漏斗加法
     const publishedInRange = published.filter((r) => inRange(koxMap.get(r.noteId!)?.publishTime ?? r.publishTime));
-    const unpublishedInRange = unpublished.filter((r) => inRange(r.createdAt));
+    const unpublishedInRange = unpublished.filter((r) => inRange(AiPushService.pushTimeOf(r)));
 
     const summary = {
       pushedTotal: publishedInRange.length + unpublishedInRange.length,
