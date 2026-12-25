@@ -26,12 +26,14 @@
     <div class="wz-body">
       <!-- Step 1 输入写作要求 -->
       <template v-if="step === 1">
-        <div class="sec-title"><span class="bar" /> 选择一项产品或者服务</div>
+        <div class="sec-title"><span class="bar" /> 选择产品或者服务（多选即写对比/关联笔记，第一个为主角）</div>
         <a-select
-          v-model:value="productId"
+          v-model:value="productIds"
           style="width: 100%"
           size="large"
-          placeholder="请选择产品"
+          mode="multiple"
+          :maxTagCount="3"
+          placeholder="请选择产品，可多选"
           :options="productOptions"
         />
         <div class="two-col">
@@ -432,7 +434,8 @@ const quota = ref(null);
 
 // step1
 const productOptions = ref([]);
-const productId = ref(null);
+// 多选产品（对比/关联笔记）：数组顺序即主次序，第一个为主角
+const productIds = ref([]);
 const strategies = ref([]);
 const strategyId = ref(null);
 const directionIndex = ref(0);
@@ -504,12 +507,12 @@ const currentDirections = computed(() => {
   const s = strategies.value.find((x) => x.id === strategyId.value);
   return s?.content_directions ?? [];
 });
-// 策略绑定产品后仅对该产品适用；未绑定产品=通用策略
+// 策略绑定产品后仅对绑定产品适用；未绑定产品=通用策略；多选时任一命中即适用
 const applicableStrategies = computed(() => {
-  const pid = productId.value;
+  const pids = productIds.value;
   return strategies.value.filter((s) => {
     const bp = Array.isArray(s.bound_product_ids) ? s.bound_product_ids : [];
-    return !bp.length || bp.includes(pid);
+    return !bp.length || pids.some((pid) => bp.includes(pid));
   });
 });
 // 创作策略按大方向分组：种草 → 转化 → 未分类（空组不渲染）
@@ -541,10 +544,10 @@ const hookOptions = computed(() =>
   })),
 );
 const productName = computed(() => {
-  for (const opt of productOptions.value) {
-    if (opt.value === productId.value) return opt.label;
-  }
-  return '产品';
+  const names = productIds.value
+    .map((pid) => productOptions.value.find((o) => o.value === pid)?.label)
+    .filter(Boolean);
+  return names.length ? names.join('、') : '产品';
 });
 const titleLen = computed(() => (titles.value[selectedTitle.value] ?? '').length);
 const contentLen = computed(() => (content.value ?? '').length);
@@ -570,7 +573,7 @@ const loadBase = async () => {
     getHooks({ brandId: brandId.value }).catch(() => null),
   ]);
   productOptions.value = flattenProducts(products);
-  if (!productId.value && productOptions.value.length) productId.value = productOptions.value[0].value;
+  if (!productIds.value.length && productOptions.value.length) productIds.value = [productOptions.value[0].value];
   strategies.value = st?.list ?? [];
   if (!strategyId.value && strategies.value.length) {
     const first = applicableStrategies.value.find((s) => s.enabled) ?? applicableStrategies.value[0];
@@ -602,7 +605,7 @@ const loadMaterialMeta = async () => {
 };
 
 const generate = async () => {
-  if (!productId.value) {
+  if (!productIds.value.length) {
     message.warning('请先选择产品');
     return;
   }
@@ -612,7 +615,7 @@ const generate = async () => {
     const dir = currentDirections.value[directionIndex.value];
     const res = await generateArticle(
       {
-        productId: productId.value,
+        productIds: productIds.value,
         strategyId: strategyId.value,
         directionName: dir?.name ?? null,
         wordCount: '300-600',
@@ -651,7 +654,7 @@ const regenerate = async () => {
     const dir = currentDirections.value[directionIndex.value];
     const res = await generateArticle(
       {
-        productId: productId.value,
+        productIds: productIds.value,
         strategyId: strategyId.value,
         directionName: dir?.name ?? null,
         wordCount: '300-600',
@@ -691,10 +694,10 @@ const matchImages = async (force) => {
   matching.value = true;
   try {
     const num = force ? 4 : Math.min(12 - images.value.length, 4);
-    // 首次整组匹配/重新匹配时按策略视觉编排取图；增量追加仍走智能随机
+    // 首次整组匹配/重新匹配时按策略视觉编排取图；增量追加仍走智能随机；多选产品=各产品素材并集
     const res = await getRandomImages({
       brandId: brandId.value,
-      productId: productId.value,
+      productIds: productIds.value.join(','),
       num,
       ...(force && strategyId.value ? { strategyId: strategyId.value } : {}),
     });
@@ -712,8 +715,8 @@ const loadPool = async () => {
     pageSize: 60,
     setId: mpSet.value ?? undefined,
     typeId: mpType.value ?? undefined,
-    // 产品内容只配本产品图：只显示当前产品+未归属素材，其他产品不出现
-    ...(productId.value ? { productNodeId: productId.value, includeUnassigned: '1' } : {}),
+    // 产品内容只配本产品图：只显示所选产品（多选=并集）+未归属素材，其他产品不出现
+    ...(productIds.value.length ? { productNodeIds: productIds.value.join(','), includeUnassigned: '1' } : {}),
   });
   materialPool.value = res?.list ?? [];
 };
@@ -936,8 +939,8 @@ const resetAll = () => {
 
 const goHistory = () => router.push('/content-pro/history');
 
-// 切换产品后，当前策略若不适用于新产品则自动切到第一个可用策略
-watch(productId, () => {
+// 切换产品（多选）后，当前策略若不适用于所选产品组合则自动切到第一个可用策略
+watch(productIds, () => {
   if (!strategyId.value) return;
   if (applicableStrategies.value.some((s) => s.id === strategyId.value)) return;
   const first = applicableStrategies.value.find((s) => s.enabled) ?? applicableStrategies.value[0];

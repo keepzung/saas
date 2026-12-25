@@ -131,6 +131,7 @@ export class ContentproController {
       unassigned?: string;
       keyword?: string;
       productNodeId?: string;
+      productNodeIds?: string;
       page?: string;
       pageSize?: string;
     },
@@ -433,10 +434,11 @@ export class ContentproController {
   randomImages(
     @Query('brandId') brandId?: string,
     @Query('productId') productId?: string,
+    @Query('productIds') productIds?: string,
     @Query('num') num?: string,
     @Query('strategyId') strategyId?: string,
   ) {
-    return this.service.randomImages(Number(brandId ?? 1), { productId, num, strategyId });
+    return this.service.randomImages(Number(brandId ?? 1), { productId, productIds, num, strategyId });
   }
 
   @Get('content-pro/history/xhs')

@@ -72,7 +72,10 @@ export class HookDto {
 
 // ─── AI 生成 ─────────────────────────────────────────────────────────
 export class GenerateArticleDto {
-  @IsInt() productId: number;
+  /** 兼容单选：多选时前端传 productIds，productId 与 productIds 至少一个 */
+  @IsOptional() @IsInt() productId?: number;
+  /** 多选产品（对比/关联笔记）：全量产品 id 列表，含主产品 */
+  @IsOptional() @IsArray() productIds?: number[];
   @IsOptional() strategyId?: number | null;
   @IsOptional() @IsString() extra?: string;
   @IsOptional() @IsInt() strategyDirectionIndex?: number | null;

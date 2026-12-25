@@ -130,6 +130,8 @@ export class ContentproService {
     unassigned?: string;
     keyword?: string;
     productNodeId?: string;
+    /** 多选产品：逗号分隔的产品节点 id（对比笔记素材池），优先于 productNodeId */
+    productNodeIds?: string;
     /** 1=仅已打类型标签的图（精准编排可用性检查用） */
     typeTagged?: string;
     /** 1=仅未归属任何产品的图（素材库产品 tab 之外的入口） */
@@ -144,8 +146,16 @@ export class ContentproService {
     const where: Prisma.MaterialImageWhereInput = { brandId: query.brandId };
     if (query.setId) where.setId = Number(query.setId);
     if (query.typeId) where.typeId = Number(query.typeId);
+    // 多选产品（写作页对比笔记）：逗号分隔的产品节点 id 列表，优先于单值 productNodeId
+    const nodeIds = query.productNodeIds
+      ? query.productNodeIds.split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0)
+      : [];
     if (query.noProduct === '1') {
       where.productNodeId = null;
+    } else if (nodeIds.length && query.includeUnassigned === '1') {
+      where.OR = [{ productNodeId: { in: nodeIds } }, { productNodeId: null }];
+    } else if (nodeIds.length) {
+      where.productNodeId = { in: nodeIds };
     } else if (query.productNodeId && query.includeUnassigned === '1') {
       where.OR = [{ productNodeId: Number(query.productNodeId) }, { productNodeId: null }];
     } else if (query.productNodeId) {
@@ -582,7 +592,9 @@ export class ContentproService {
   // ─── AI 生成 ───────────────────────────────────────────────────────
   async generate(input: {
     brandId: number;
-    productId: number;
+    productId?: number;
+    /** 多选产品（对比/关联笔记）：全量产品 id，第一个为主角 */
+    productIds?: number[];
     strategyId?: number | null;
     extra?: string;
     directionName?: string | null;
@@ -593,6 +605,10 @@ export class ContentproService {
     personaId?: number | null;
     hookIds?: number[] | null;
   }, userId?: number) {
+    // 多选归一：productIds 优先；两个都没有 = 没选产品，显式 400（ai 层只兜「传了但查无此产品」）
+    if (!input.productIds?.length && !input.productId) {
+      throw new BadRequestException('请选择产品');
+    }
     // 策略归属校验（与批量链同款）：传了别家策略直接报错，不在 ai.service 里静默降级成无策略生成——
     // 静默降级会把「看似成功但人设/卖点全错」的稿发给用户，显式 400 才好排查
     if (input.strategyId) {
@@ -604,7 +620,14 @@ export class ContentproService {
     await this.quota.assertEnough(input.brandId, 1);
     await this.quota.consume(input.brandId, 1, userId, '单篇生成');
     try {
-      const result = await this.ai.generateArticle(input);
+      const result = await this.ai.generateArticle({
+        ...input,
+        productIds: input.productIds?.length
+          ? input.productIds
+          : input.productId
+            ? [input.productId]
+            : undefined,
+      });
       // AI 预审闸门：仅「合规规则命中」或「score<70」才带问题清单自动改写一次；
       // 70-74 分的轻度瑕疵不再重写（曾 <75 即重写，导致多数请求走 4 次串行 LLM 调用、延迟翻倍），改不掉才进人工终审
       let audit = await this.ai.preReview({
@@ -980,12 +1003,15 @@ export class ContentproService {
     return { url: `/uploads/materials/${brandId}/${filename}` };
   }
 
-  randomImages(brandId: number, query: { productId?: string; num?: string; strategyId?: string }) {
-    // 传 strategyId 时按策略视觉编排取图（编排数量优先于 num），返回体保持数组兼容旧前端
+  randomImages(brandId: number, query: { productId?: string; productIds?: string; num?: string; strategyId?: string }) {
+    // 多选产品（逗号分隔）优先；传 strategyId 时按策略视觉编排取图（编排数量优先于 num），返回体保持数组兼容旧前端
+    const multiIds = query.productIds
+      ? query.productIds.split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0)
+      : [];
     return this.ai
       .pickImages(
         brandId,
-        query.productId ? Number(query.productId) : undefined,
+        multiIds.length ? multiIds : query.productId ? Number(query.productId) : undefined,
         query.strategyId ? Number(query.strategyId) : null,
         query.num ? Number(query.num) : 6,
       )

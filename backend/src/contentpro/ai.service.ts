@@ -331,7 +331,7 @@ export class AiService {
    *  Model Y 笔记套 Model 3 价格正是历史幻觉主因，只喂本车型的公式 */
   private buildPriceBlock(
     content: unknown,
-    productName: string,
+    productNames: string[],
   ): { block: string; wrongPairs: PricePair[]; scopeRegions: string[] } | null {
     const c = (content ?? null) as PriceCaliberConfig | null;
     if (!c || typeof c !== 'object') return null;
@@ -366,14 +366,15 @@ export class AiService {
     if (!models.length && !fixed.length && !regions.length && !wrongPairs.length) return null;
 
     const norm = (s: string) => String(s).toLowerCase().replace(/\s+/g, '');
-    const pn = norm(productName);
-    const matched = pn
+    // 多选产品：任一产品名命中的车型行都注入（对比笔记两车公式都要有）
+    const nameN = productNames.map(norm).filter(Boolean);
+    const matched = nameN.length
       ? models.filter((m) => {
           const n = norm(m.name);
-          return n && (n.includes(pn) || pn.includes(n));
+          return n && nameN.some((pn) => n.includes(pn) || pn.includes(n));
         })
       : [];
-    const modelRows = matched.length ? matched : models;
+    const modelRows = matched.length ? models : models;
 
     const lines: string[] = [
       '【价格口径（最高优先级）：本篇凡涉及价格、算价、优惠、补贴（国补/置换补/地补/尾款/残值/复购减免/车漆补/新购补等）的数字，以下口径是唯一权威来源，必须逐字采用，严禁自编、估算或使用口径以外的任何数字；与算价无关的笔记不要主动展开价格】',
@@ -481,7 +482,7 @@ export class AiService {
     const templates = await this.loadTemplates(input.brandId, input.productId ?? undefined);
     const priceBlock = this.buildPriceBlock(
       templates.priceFormula?.content,
-      product?.displayName ?? product?.name ?? '',
+      [product?.displayName ?? product?.name ?? ''],
     )?.block;
     const system = [
       '你是小红书 KOS（品牌门店员工）的内容策略专家。',
@@ -548,9 +549,38 @@ export class AiService {
     };
   }
 
+  /** 多产品知识合并：按空行分段，多个产品完全相同的段（如共享的口径/政策块）只保留一份放最前；
+   *  各产品独有段按选择顺序拼接、每产品限量 1200（与单产品口径一致），总量兜底 3600——
+   *  避免「两份 870 字口径块各吃掉 1200 字窗口」把真正的参数段挤出生成上下文 */
+  private mergeMultiKnowledge(items: string[]): string {
+    const chunkLists = items
+      .map((s) => String(s ?? '').split(/\n{2,}/).map((c) => c.trim()).filter(Boolean))
+      .filter((list) => list.length);
+    const norm = (c: string) => c.replace(/\s+/g, '');
+    const freq = new Map<string, number>();
+    for (const list of chunkLists) for (const c of list) freq.set(norm(c), (freq.get(norm(c)) ?? 0) + 1);
+    const out: string[] = [];
+    const emitted = new Set<string>();
+    const pushUnique = (c: string) => {
+      const k = norm(c);
+      if (emitted.has(k)) return;
+      emitted.add(k);
+      out.push(c);
+    };
+    for (const list of chunkLists) for (const c of list) if ((freq.get(norm(c)) ?? 0) >= 2) pushUnique(c);
+    for (const list of chunkLists) {
+      const uniq = list.filter((c) => (freq.get(norm(c)) ?? 0) < 2);
+      const part = uniq.join('\n\n');
+      if (part) out.push(part.slice(0, 1200));
+    }
+    return out.join('\n\n').slice(0, 3600);
+  }
+
   async generateArticle(input: {
     brandId: number;
-    productId: number;
+    productId?: number;
+    /** 多选产品（对比/关联笔记）：全量产品 id，第一个为主角 */
+    productIds?: number[];
     strategyId?: number | null;
     extra?: string;
     directionName?: string | null;
@@ -561,7 +591,19 @@ export class AiService {
     personaId?: number | null;
     hookIds?: number[] | null;
   }): Promise<GenerateResult> {
-    let product = await this.prisma.product.findUnique({ where: { id: input.productId } });
+    // 多选产品解析：productIds 优先，兼容旧 productId 单值；按请求顺序去重，第一个为主产品
+    const requestedIds = [...new Set(
+      (input.productIds?.length ? input.productIds : input.productId ? [input.productId] : [])
+        .map((x) => Number(x))
+        .filter((x) => Number.isInteger(x) && x > 0),
+    )];
+    const foundRows = requestedIds.length
+      ? await this.prisma.product.findMany({ where: { id: { in: requestedIds } } })
+      : [];
+    const products = requestedIds
+      .map((id) => foundRows.find((p) => p.id === id))
+      .filter((p): p is NonNullable<typeof p> => !!p);
+    let product = products[0] ?? null;
     if (!product) {
       const fb = await this.prisma.product.findFirst({
         where: { brandId: input.brandId, configType: 'product' },
@@ -569,6 +611,7 @@ export class AiService {
       });
       if (!fb) throw new Error('该工作区尚无产品，请先在资料库配置产品树');
       product = fb;
+      products.push(fb);
     }
     // 策略归属校验：单篇链与批量链同款防越权（跨品牌传错策略会把别家的提示词/人群/tag 串进本品牌笔记）
     const strategy = input.strategyId
@@ -577,11 +620,15 @@ export class AiService {
         })
       : null;
     const templates = await this.loadTemplates(input.brandId, product.id);
-    const productName = product?.displayName ?? product?.name ?? '产品';
-    const knowledge = [product?.knowledge, product?.salesPolicy, product?.faq]
-      .filter(Boolean)
-      .join('\n')
-      .slice(0, 1200);
+    const productNames = products.map((p) => p.displayName ?? p.name ?? '产品');
+    const productName = products.length > 1 ? productNames.join('、') : productNames[0];
+    const knowledge =
+      products.length > 1
+        ? this.mergeMultiKnowledge(products.map((p) => [p.knowledge, p.salesPolicy, p.faq].filter(Boolean).join('\n')))
+        : [product?.knowledge, product?.salesPolicy, product?.faq]
+            .filter(Boolean)
+            .join('\n')
+            .slice(0, 1200);
     const persona = asArr(strategy?.persona as unknown);
     const sellingPoints = asArr(strategy?.sellingPoints as unknown);
     const audience = asArr(strategy?.audience as unknown);
@@ -670,6 +717,7 @@ export class AiService {
           const r = await this.callLlm({
             brandId: input.brandId,
             productName,
+            productNames: productNames.length > 1 ? productNames : undefined,
             knowledge,
             strategyName: strategy?.name,
             persona: effectivePersona,
@@ -788,6 +836,8 @@ export class AiService {
   private async callLlm(ctx: {
     brandId: number;
     productName: string;
+    /** 多选产品名列表（≥2 才传）：第一个为主角，其余为对比参照 */
+    productNames?: string[];
     knowledge: string;
     strategyName?: string;
     persona: string[];
@@ -811,7 +861,10 @@ export class AiService {
   }): Promise<GenerateResult> {
     const wc = ctx.wordCount ?? '300-600';
     const kindInfo = ctx.noteKind ? NOTE_KINDS[ctx.noteKind] : null;
-    const price = this.buildPriceBlock(ctx.templates.priceFormula?.content, ctx.productName);
+    const price = this.buildPriceBlock(
+      ctx.templates.priceFormula?.content,
+      ctx.productNames?.length ? ctx.productNames : [ctx.productName],
+    );
 
     const sys: string[] = [];
     if (ctx.form === 'video_script') {
@@ -828,10 +881,19 @@ export class AiService {
       sys.push('标签 4-6 个，# 后接关键词。');
     }
     // 标题硬性要求（12-15 用户要求）：必须带产品/车型名；生成后还有校验+机械兜底
-    const titleKeyword = (String(ctx.productName).match(/Model\s*[3YSX]\s*L?/i)?.[0] ?? ctx.productName).trim();
-    if (titleKeyword && titleKeyword !== '产品') {
+    // 多选产品：每个标题至少含其中一个车型名（建议双车名都出，如「A和B怎么选」式）
+    const titleKeywordOf = (n: string) => (String(n).match(/Model\s*[3YSX]\s*L?/i)?.[0] ?? n).trim();
+    const titleKeywords = [
+      ...new Set((ctx.productNames?.length ? ctx.productNames : [ctx.productName]).map(titleKeywordOf)),
+    ].filter((k) => k && k !== '产品');
+    const titleKeyword = titleKeywords[0] ?? '';
+    if (titleKeywords.length === 1) {
       sys.push(
         `标题硬性要求：每个候选标题都必须原样包含产品名「${titleKeyword}」（如「${titleKeyword}｜主题」式或自然嵌入主题词），不得只写主题不出现产品名。`,
+      );
+    } else if (titleKeywords.length > 1) {
+      sys.push(
+        `标题硬性要求：本篇是多产品对比/关联笔记，每个候选标题至少原样包含「${titleKeywords.join('」「')}」中的一个车型名（建议两个都出现，如「${titleKeywords[0]}和${titleKeywords[1]}怎么选」式），不得一个都不出现。`,
       );
     }
     // 身份防泄漏：角色设定仅用于定调，严禁把身份自述写进正文（含门店销售/小姐姐/写手/博主）
@@ -877,6 +939,11 @@ export class AiService {
 
     const user: string[] = [];
     user.push(`产品：${ctx.productName}`);
+    if (ctx.productNames?.length && ctx.productNames.length > 1) {
+      user.push(
+        `多产品写作要求：本篇围绕 ${ctx.productNames.join('、')} 展开对比/关联内容，以「${ctx.productNames[0]}」为第一主角（篇幅与结论向主角倾斜），其余产品作为对比参照客观讲清差异、不贬低不拉踩；两车共有的卖点收束到一起讲，差异点分开对比；参数数字只引用产品知识，禁止编造。`,
+      );
+    }
     if (ctx.strategyName) user.push(`创作策略（人设）：${ctx.strategyName}`);
     if (ctx.persona.length) user.push(`人设：${ctx.persona.join('；')}`);
     if (ctx.sellingPoints.length) user.push(`必须覆盖的卖点：\n- ${ctx.sellingPoints.join('\n- ')}`);
@@ -1003,13 +1070,17 @@ export class AiService {
       }
     }
     // 标题必须带产品/车型名：漏写时定向重写一次；仍漏则给缺词的候选机械补「产品名｜」前缀（确定性兜底）
-    if (titleKeyword) {
-      const kw = titleKeyword.toLowerCase().replace(/\s+/g, '');
-      const hasKw = (t: string) => t.toLowerCase().replace(/\s+/g, '').includes(kw);
+    // 多选产品：至少含其中一个车型名即可
+    if (titleKeywords.length) {
+      const kwNorm = (s: string) => s.toLowerCase().replace(/\s+/g, '');
+      const hasKw = (t: string) => {
+        const nt = kwNorm(t);
+        return titleKeywords.some((k) => nt.includes(kwNorm(k)));
+      };
       if (!parsed.titles.some(hasKw)) {
-        this.logger.warn(`标题未带产品名「${titleKeyword}」，触发定向重写`);
+        this.logger.warn(`标题未带产品名「${titleKeywords.join('/')}」，触发定向重写`);
         const retried = await requestOnce(
-          `【硬性纠正】三个候选标题都必须原样包含产品名「${titleKeyword}」，按「${titleKeyword}｜主题」式或自然嵌入重写标题；正文保持原样。`,
+          `【硬性纠正】三个候选标题必须至少原样包含产品名「${titleKeywords.join('」「')}」中的一个（多产品笔记建议把车型名都写进标题，如「${titleKeywords[0]}和${titleKeywords[1] ?? titleKeywords[0]}怎么选」式），按「产品名｜主题」式或自然嵌入重写标题；正文保持原样。`,
         ).catch(() => null);
         if (retried && retried.titles.some(hasKw) && !IDENTITY_INTRO_RE.test(retried.content.slice(0, 100))) {
           parsed = retried;
@@ -1316,19 +1387,23 @@ export class AiService {
   // ── 素材池：产品内容只配本产品图 ──
   // 指定产品时 = 本产品(+所属产品线,不含品牌根)素材在前、未归属素材补位，绝不混其他产品；
   // 未指定产品(旧路径) = 全品牌池
-  private async materialPool(brandId: number, productId?: number) {
-    if (!productId) {
+  private async materialPool(brandId: number, productIds?: number[]) {
+    const ids = [...new Set((productIds ?? []).map((x) => Number(x)).filter((x) => Number.isInteger(x) && x > 0))];
+    if (!ids.length) {
       return this.prisma.materialImage.findMany({ where: { brandId, status: 1 }, take: 500 });
     }
-    const productNodeIds: number[] = [productId];
-    const product = await this.prisma.product.findUnique({ where: { id: productId } });
-    const parent = product?.parentId
-      ? await this.prisma.product.findUnique({ where: { id: product.parentId } })
-      : null;
-    if (parent && (parent.configType ?? 'product') !== 'brand') productNodeIds.push(parent.id);
+    // 多选：各产品节点+其产品线父级一起入池（产品内容只配本产品图，多产品=并集）
+    const rows = ids.length ? await this.prisma.product.findMany({ where: { id: { in: ids } } }) : [];
+    const parentIds = [...new Set(rows.map((p) => p.parentId).filter((x): x is number => !!x))];
+    const parents = parentIds.length
+      ? await this.prisma.product.findMany({ where: { id: { in: parentIds } } })
+      : [];
+    const nodeIds = [
+      ...new Set([...ids, ...parents.filter((p) => (p.configType ?? 'product') !== 'brand').map((p) => p.id)]),
+    ];
     const [own, unassigned] = await Promise.all([
       this.prisma.materialImage.findMany({
-        where: { brandId, status: 1, productNodeId: { in: productNodeIds } },
+        where: { brandId, status: 1, productNodeId: { in: nodeIds } },
         take: 300,
       }),
       this.prisma.materialImage.findMany({
@@ -1344,9 +1419,10 @@ export class AiService {
   }
 
   // ── 智能配图（无编排时兜底）：优先已分类素材，品牌池随机 ──
-  async randomImages(brandId: number, productId?: number, num = 6) {
+  async randomImages(brandId: number, productId?: number | number[], num = 6) {
     const take = Math.min(12, Math.max(1, num));
-    const pool = await this.materialPool(brandId, productId);
+    const ids = Array.isArray(productId) ? productId : productId != null ? [productId] : undefined;
+    const pool = await this.materialPool(brandId, ids);
     const classified = pool.filter((x) => x.setId != null || x.typeId != null);
     const picked = this.shuffleTake(classified, take);
     if (picked.length < take) {
@@ -1358,14 +1434,15 @@ export class AiService {
   }
 
   /** 配图池余量：批量带图档创建前守卫用，与 pickImages/randomImages 同口径 */
-  async materialPoolCount(brandId: number, productId?: number): Promise<number> {
-    return (await this.materialPool(brandId, productId)).length;
+  async materialPoolCount(brandId: number, productId?: number | number[]): Promise<number> {
+    const ids = Array.isArray(productId) ? productId : productId != null ? [productId] : undefined;
+    return (await this.materialPool(brandId, ids)).length;
   }
 
   // ── 按策略视觉编排取图（操作文档 2.2.3）：random=智能随机(count/指定套图) precise=精准编排(位置×类型标签) ──
   async pickImages(
     brandId: number,
-    productId: number | undefined,
+    productId: number | number[] | undefined,
     strategyId?: number | null,
     fallbackNum = 4,
   ): Promise<{
@@ -1384,7 +1461,8 @@ export class AiService {
     if (!hasVisual) {
       return { list: await this.randomImages(brandId, productId, fallbackNum), orchestrated: false, degraded: false, hint: '' };
     }
-    const pool = await this.materialPool(brandId, productId);
+    const poolIds = Array.isArray(productId) ? productId : productId != null ? [productId] : undefined;
+    const pool = await this.materialPool(brandId, poolIds);
     const toDto = (x: { id: number; url: string; name: string | null; setId: number | null; typeId: number | null }) => ({
       id: x.id,
       url: x.url,
