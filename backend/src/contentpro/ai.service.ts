@@ -941,7 +941,7 @@ export class AiService {
     user.push(`产品：${ctx.productName}`);
     if (ctx.productNames?.length && ctx.productNames.length > 1) {
       user.push(
-        `多产品写作要求：本篇围绕 ${ctx.productNames.join('、')} 展开对比/关联内容，以「${ctx.productNames[0]}」为第一主角（篇幅与结论向主角倾斜），其余产品作为对比参照客观讲清差异、不贬低不拉踩；两车共有的卖点收束到一起讲，差异点分开对比；参数数字只引用产品知识，禁止编造。`,
+        `多产品写作要求（内部指令，相关字样不要写进笔记正文）：本篇围绕 ${ctx.productNames.join('、')} 展开对比/关联内容，以「${ctx.productNames[0]}」为主（篇幅与结论向其倾斜），其余产品作为对比参照客观讲清差异、不贬低不拉踩；两车共有的卖点收束到一起讲，差异点分开对比；参数数字只引用产品知识，禁止编造。`,
       );
     }
     if (ctx.strategyName) user.push(`创作策略（人设）：${ctx.strategyName}`);
